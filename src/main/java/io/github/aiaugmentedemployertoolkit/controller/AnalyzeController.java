@@ -17,7 +17,9 @@ import org.springframework.web.bind.annotation.*;
 import reactor.core.publisher.Flux;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -58,6 +60,35 @@ public class AnalyzeController {
     public ResponseEntity<Void> clearMemory(@PathVariable String sessionId) {
         conversationMemory.clear(sessionId);
         return ResponseEntity.noContent().build();
+    }
+
+    /**
+     * 查看指定会话的上下文历史（简化视图，仅含 role + 截断后的 text）。
+     * <p>
+     * 用于前端可视化展示滑动窗口记忆的当前状态，方便演示和调试。
+     */
+    @GetMapping("/memory/{sessionId}")
+    public ConversationMemoryView memoryView(@PathVariable String sessionId) {
+        var messages = conversationMemory.history(sessionId);
+        List<ConversationMemoryView.Entry> entries = new ArrayList<>();
+        for (var msg : messages) {
+            String role = msg.getMessageType().name().toLowerCase();
+            String text = msg.getText();
+            entries.add(new ConversationMemoryView.Entry(role, truncate(text, 200)));
+        }
+        return new ConversationMemoryView(sessionId, entries.size(), entries);
+    }
+
+    private static String truncate(String text, int maxLen) {
+        if (text == null) {
+            return "";
+        }
+        String normalized = text.replaceAll("\\s+", " ").trim();
+        return normalized.length() > maxLen ? normalized.substring(0, maxLen) + "..." : normalized;
+    }
+
+    public record ConversationMemoryView(String sessionId, int totalMessages, List<Entry> entries) {
+        public record Entry(String role, String text) {}
     }
 
     /**

@@ -572,6 +572,88 @@
         .chat-send-btn:hover:not(:disabled) { background: #4f46e5; }
         .chat-send-btn:disabled { opacity: 0.6; cursor: not-allowed; }
 
+        /* ===== Context Memory Viewer ===== */
+        .memory-toggle {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            margin-left: 8px;
+            padding: 4px 10px;
+            border: 1px solid #d1d5db;
+            border-radius: 6px;
+            background: #fff;
+            font-size: 12px;
+            color: #4b5563;
+            cursor: pointer;
+            transition: all 0.15s;
+        }
+        .memory-toggle:hover { border-color: #6366f1; color: #4f46e5; }
+
+        .memory-panel {
+            display: none;
+            margin-bottom: 16px;
+            background: #fff;
+            border-radius: 12px;
+            padding: 20px 24px;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.05);
+            animation: fadeIn 0.25s ease;
+        }
+        .memory-panel.visible { display: block; }
+
+        .memory-panel-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 12px;
+            padding-bottom: 8px;
+            border-bottom: 1px solid #e5e7eb;
+        }
+        .memory-panel-title {
+            font-size: 13px;
+            font-weight: 600;
+            color: #374151;
+        }
+        .memory-panel-close {
+            background: none;
+            border: none;
+            font-size: 16px;
+            cursor: pointer;
+            color: #9ca3af;
+            padding: 0 4px;
+        }
+        .memory-panel-close:hover { color: #374151; }
+
+        .memory-entries {
+            max-height: 360px;
+            overflow-y: auto;
+        }
+        .memory-entry {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 10px;
+            font-size: 12.5px;
+            line-height: 1.6;
+        }
+        .memory-entry:last-child { margin-bottom: 0; }
+        .memory-role {
+            flex-shrink: 0;
+            padding: 2px 8px;
+            border-radius: 4px;
+            font-weight: 600;
+            font-size: 11px;
+            text-transform: uppercase;
+            height: fit-content;
+        }
+        .memory-role.user { background: #e0e7ff; color: #4338ca; }
+        .memory-role.assistant { background: #f0fdf4; color: #15803d; }
+        .memory-text { color: #4b5563; word-break: break-word; }
+        .memory-empty {
+            text-align: center;
+            padding: 16px;
+            color: #9ca3af;
+            font-size: 13px;
+        }
+
         /* ===== Streaming indicator ===== */
         .streaming-card {
             display: none;
@@ -983,6 +1065,19 @@
 
         <!-- Chat / Follow-up conversation -->
         <div class="chat-section" id="chatSection">
+            <div style="display:flex;align-items:center;margin-bottom:10px;">
+                <div style="flex:1;"></div>
+                <button class="memory-toggle" id="memoryToggle" onclick="toggleMemoryPanel()">
+                    <span>&#128196;</span> 查看上下文窗口
+                </button>
+            </div>
+            <div class="memory-panel" id="memoryPanel">
+                <div class="memory-panel-header">
+                    <span class="memory-panel-title">会话上下文（滑动窗口，按轮裁剪）</span>
+                    <button class="memory-panel-close" onclick="toggleMemoryPanel()">&times;</button>
+                </div>
+                <div class="memory-entries" id="memoryEntries"></div>
+            </div>
             <div class="chat-messages" id="chatMessages"></div>
             <div class="chat-input-bar">
                 <input type="text" class="chat-input" id="chatInput" placeholder="追问：薪资预期？需要学什么课程？转岗成功率？" />
@@ -1345,6 +1440,44 @@
                 askFollowup();
             }
         });
+
+        // ===== Context Memory Viewer =====
+        async function toggleMemoryPanel() {
+            var panel = document.getElementById('memoryPanel');
+            if (!panel.classList.contains('visible')) {
+                panel.classList.add('visible');
+                await refreshMemoryView();
+            } else {
+                panel.classList.remove('visible');
+            }
+        }
+
+        async function refreshMemoryView() {
+            var container = document.getElementById('memoryEntries');
+            container.innerHTML = '<div class="memory-empty">加载中...</div>';
+
+            try {
+                var res = await fetch('/api/memory/' + encodeURIComponent(sessionId));
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                var data = await res.json();
+
+                if (!data.entries || data.entries.length === 0) {
+                    container.innerHTML = '<div class="memory-empty">当前会话还没有历史消息。滑动窗口上限 ' + data.totalMessages + ' 条（user + assistant 成对）。</div>';
+                    return;
+                }
+
+                container.innerHTML = '';
+                data.entries.forEach(function(entry) {
+                    var row = document.createElement('div');
+                    row.className = 'memory-entry';
+                    row.innerHTML = '<span class="memory-role ' + entry.role + '">' + entry.role + '</span>'
+                        + '<span class="memory-text">' + escapeHtml(entry.text) + '</span>';
+                    container.appendChild(row);
+                });
+            } catch (err) {
+                container.innerHTML = '<div class="memory-empty">加载失败：' + (err.message || '未知错误') + '</div>';
+            }
+        }
     </script>
 </body>
 </html>

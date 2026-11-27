@@ -1,5 +1,7 @@
 package io.github.aiaugmentedemployertoolkit.service;
 
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.binder.MeterBinder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.metadata.Usage;
@@ -11,11 +13,16 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * LLM 调用量与 token 消耗统计。
  * <p>
- * LLM 应用的可观测性里，调用次数和 token 消耗是必备项（成本直接由它决定）。
- * 这里做进程内累计，并暴露 {@code GET /api/usage}；生产环境可改为 Micrometer 埋点。
+ * 同时支持两种暴露方式：
+ * <ol>
+ *   <li>进程内累计 + {@link #snapshot()} → {@code GET /api/usage} 自造端点（保持向后兼容）</li>
+ *   <li>Micrometer {@link MeterBinder} → {@code /actuator/metrics} + Prometheus 自动采集</li>
+ * </ol>
+ * 注册为 MeterBinder 后，Spring Boot 会自动把这些指标注册到 {@link MeterRegistry}，
+ * 无需手写配置。
  */
 @Component
-public class LlmUsageMetrics {
+public class LlmUsageMetrics implements MeterBinder {
 
     private static final Logger log = LoggerFactory.getLogger(LlmUsageMetrics.class);
 
@@ -23,6 +30,18 @@ public class LlmUsageMetrics {
     private final AtomicLong errorCount = new AtomicLong();
     private final AtomicLong promptTokens = new AtomicLong();
     private final AtomicLong completionTokens = new AtomicLong();
+
+    @Override
+    public void bindTo(MeterRegistry registry) {
+        // 每个指标都带 label=llm（便于 Actuator/metrics 里过滤）
+        registry.gauge("llm.calls", callCount);
+        registry.gauge("llm.errors", errorCount);
+        registry.gauge("llm.prompt.tokens", promptTokens);
+        registry.gauge("llm.completion.tokens", completionTokens);
+        // 三参数版本：传入原子长整型对象 + 取值函数，避免 lambda 的重载歧义
+        registry.gauge("llm.total.tokens", this,
+                (LlmUsageMetrics m) -> m.promptTokens.get() + m.completionTokens.get());
+    }
 
     /**
      * 记录一次调用。流式场景下应在流结束后只记录一次（使用最后一个带 usage 的响应）。

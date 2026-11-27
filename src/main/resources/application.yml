@@ -29,6 +29,19 @@ spring:
     #     distance-type: COSINE_DISTANCE
     #     initialize-schema: true
 
+# Actuator 可观测性（/actuator/health、/actuator/metrics、/actuator/info）
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: when-authorized
+  metrics:
+    tags:
+      application: ai-augmented-employer-toolkit
+
 app:
   # RAG 检索策略
   rag:

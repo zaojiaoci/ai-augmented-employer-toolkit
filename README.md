@@ -199,6 +199,35 @@ export AI_DASHSCOPE_API_KEY=your_key_here
 
 服务默认监听 `http://localhost:8089`，浏览器打开即可使用前端页面。
 
+### Docker 启动
+
+```bash
+# 构建镜像
+docker build -t employer-toolkit .
+
+# 运行（必须传 API Key）
+docker run -p 8089:8089 -e AI_DASHSCOPE_API_KEY=your_key_here employer-toolkit
+```
+
+Dockerfile 使用多阶段构建：Maven 编译 + JRE 运行时，最终镜像只包含 jar 产物（不含 Maven 和源码）。
+非 root 用户运行，安全性更高。
+
+### 可观测性（Actuator）
+
+项目已集成 Spring Boot Actuator，自动暴露以下端点：
+
+| 端点 | 说明 |
+|------|------|
+| `GET /actuator/health` | 健康检查，HTTP 200 = 就绪 |
+| `GET /actuator/metrics` | 全部 Micrometer 指标（含 JVM + 自定义 LLM 指标） |
+| `GET /actuator/metrics/llm.calls` | LLM 调用次数 |
+| `GET /actuator/metrics/llm.errors` | LLM 调用失败次数 |
+| `GET /actuator/metrics/llm.prompt.tokens` | 累计 prompt tokens |
+| `GET /actuator/metrics/llm.completion.tokens` | 累计 completion tokens |
+| `GET /actuator/metrics/llm.total.tokens` | 累计总 tokens |
+
+所有 `llm.*` 指标同时可通过原有端点获取：`GET /api/usage`（保持向后兼容）。
+
 ### 测试
 
 ```bash
@@ -352,28 +381,109 @@ curl http://localhost:8089/api/usage
 | `429` | 触发限流 |
 | `502` | LLM 调用失败或超时 |
 
-## 数据流
+## 系统架构
+
+```mermaid
+graph TB
+    subgraph 输入层
+        A[index.html<br/>原生 HTML/CSS/JS]
+        B[AnalyzeController<br/>REST + SSE]
+        A -->|SSE fetch| B
+    end
+
+    subgraph 业务层
+        C[AnalyzeService<br/>核心业务编排]
+        D[ConversationMemory<br/>滑动窗口 + TTL]
+        E[TokenBucketRateLimiter<br/>令牌桶限流]
+        F[InputValidator<br/>校验 + 注入防护]
+        G[LlmUsageMetrics<br/>token 用量统计]
+    end
+
+    subgraph AI 能力层
+        H[ChatClient<br/>Spring AI 单例]
+        I[RagAdvisorFactory<br/>能力分级工厂]
+        J[QuestionAnswerAdvisor<br/>默认：Spring AI 原生检索]
+        K[RetrievalRerankAdvisor<br/>可选：rerank 重排]
+        L[SalaryTool<br/>@Tool 薪资查询]
+    end
+
+    subgraph RAG 基础设施
+        M[KnowledgeBaseService<br/>启动时 ApplicationRunner]
+        N[VectorStore<br/>SimpleVectorStore 内存向量库]
+        O[可信度分级<br/>front-matter → Document metadata]
+    end
+
+    subgraph 输出层护栏
+        P[IllustrativeDataGuard<br/>示意数据数值脱敏]
+        Q[StanceGuard<br/>立场失当表述拦截]
+    end
+
+    subgraph 评测（默认关闭）
+        R[AnalysisEvaluator<br/>LLM-as-judge 编排]
+        S[AnswerRelevancyEvaluator<br/>相关性评分]
+        T[AnswerFaithfulnessEvaluator<br/>忠实度评分]
+        U[TransitionQualityJudge<br/>转岗质量评分]
+    end
+
+    B --> C
+    C --> D
+    C --> E
+    C --> F
+    C --> G
+    C --> H
+    H --> I
+    I -->|默认| J
+    I -->|rerank-enabled=true<br/>且容器有 RerankModel| K
+    H --> L
+
+    M -->|启动时扫描 + 分块 + embed| N
+    M -->|解析 front-matter| O
+    O -->|写入 Document metadata| N
+    J --> N
+    K --> N
+
+    C -->|模型产出后| P
+    C -->|模型产出后| Q
+
+    R --> S
+    R --> T
+    R --> U
+
+    style I fill:#fef3c7,stroke:#d97706,stroke-width:2px
+    style P fill:#fee2e2,stroke:#dc2626,stroke-width:2px
+    style Q fill:#fee2e2,stroke:#dc2626,stroke-width:2px
+    style R fill:#e0e7ff,stroke:#4338ca,stroke-width:2px
+```
+
+### 能力分级原则
+
+图中**橙色**的 `RagAdvisorFactory` 是能力分级的核心——它让任何增强能力都变成**可选、不绑架主链路**：
 
 ```
-启动期  KnowledgeBaseService(ApplicationRunner)
-        → 扫描 classpath:knowledge/*.md
-        → Tika 解析 → TokenTextSplitter(400) 分块 → 补 source 元数据
-        → DashScope text-embedding-v3 嵌入 → SimpleVectorStore(内存)
+默认链路      Spring AI 原生 QuestionAnswerAdvisor → 任意厂商一个 key 能跑
++rerank        RetrievalRerankAdvisor（粗召回 top-20 → rerank 过滤至 min-score 0.3）
+               若容器中无 RerankModel → 自动降级为默认 + warn 日志
++评测          额外开放 /api/evaluate 端点（需显式设置 app.evaluation.enabled=true）
+               默认关闭，不影响生产链路延迟与成本
+```
 
-请求期  POST /api/analyze/stream?sessionId=xxx
-        → AnalyzeController 校验 & 生成/复用 sessionId
-        → AnalyzeService
-             ├─ InputValidator：非空 / 长度 / 控制字符 / 注入特征 → 不可信内容包裹
-             ├─ TokenBucketRateLimiter：限流
-             ├─ ConversationMemory.history()：取历史（按轮裁剪，成对）
-             └─ ChatClient.prompt()
-                  .system(base prompt [+ JSON 格式指令，仅首轮])
-                  .defaultAdvisors(QuestionAnswerAdvisor)  ← RAG top-5
-                  .defaultTools(SalaryTool)                ← 薪资查询
-                  .stream().chatResponse()
-        → ResultSplitter：正文照常推送，标记之后的内容转入缓冲
-        → Flux<String> → SSE → 前端打字机渲染
-        → 流结束：[[RESULT]] 事件 + 记录 token 用量 + 回写会话记忆（只存正文）
+### 数据流（请求期）
+
+```
+POST /api/analyze/stream?sessionId=xxx
+  → AnalyzeController：生成/复用 sessionId
+  → AnalyzeService
+      ├─ InputValidator：非空 / 长度 / 控制字符 / 注入特征 → 不可信内容包裹
+      ├─ TokenBucketRateLimiter：令牌桶限流（20 容量 / 10 每分钟补充）
+      ├─ ConversationMemory.history()：取历史（按轮裁剪，保证 user/assistant 成对）
+      └─ ChatClient.prompt()
+           .system(base prompt [+ JSON 格式指令，仅首轮])
+           .defaultAdvisors(RagAdvisorFactory.create())  ← 自动选择检索策略
+           .defaultTools(SalaryTool)                      ← LLM 自主决定是否调用
+           .stream().chatResponse()
+  → ResultSplitter：正文照常推送，[[RESULT]] 标记之后的 JSON 转入缓冲
+  → 流式正文 → Flux<String> → SSE → 前端打字机渲染
+  → 流结束：护栏扫描 → [[RESULT]] JSON 事件 → 记录 token 用量 → 回写会话记忆（只存正文）
 ```
 
 ## 技术栈
@@ -747,6 +857,39 @@ javac 的注解处理轮次被中止，Lombok 没能生成代码。后面的报�
 - [ ] 编译报错时，看的是第一条而不是最后一条？
 - [ ] 新测试是验证"机制"还是"行为"？只测字符串拼接的话，模型行为没人把关。
 - [ ] 需要 key 的测试有没有双条件门控 + 明确的耗时说明？
+
+## 长期优化方向
+
+当前版本聚焦"可运行、可演示、可评测"。以下方向按投入产出比排序，留给下一轮迭代：
+
+### 🔴 高投入、高收益
+
+| # | 方向 | 现状 | 目标 | 预计投入 |
+|---|------|------|------|---------|
+| 1 | **会话记忆持久化（Redis）** | `InMemoryConversationMemory` 重启丢全部 | 新建 `RedisConversationMemory` 实现同一 `ConversationMemory` 接口，保持单实例开发仍用 InMemory | 半天 |
+| 2 | **pgvector 切换 + 增量知识库更新** | InMemoryVectorStore，应用启动时全量加载 | 引入 `spring-ai-starter-vector-store-pgvector`，支持文件变更监听（WatchService）+ 定时增量 embed | 1-2 天 |
+| 3 | **多 Agent 协同架构** | 单 Agent（AnalyzeService）编排 | 引入 `RagAdvisorFactory` 升级版：Orchestrator（规划）、Research（检索）、Query（工具）三 Agent 分工，用 FSM 管状态流转 | 3 天+ |
+| 4 | **不同模型用于不同任务** | 所有请求走 qwen-plus | 评测用小模型（成本低）、主分析用大模型、rerank 独立配置；Spring AI 支持多 ChatModel 注册 | 1 天 |
+
+### 🟡 中等投入
+
+| # | 方向 | 说明 |
+|---|------|------|
+| 5 | **rerank 熔断降级** | 连续 N 次超时 → 自动降级为默认检索 + 熔断 metrics + 定时探测恢复（Resilience4j CircuitBreaker） |
+| 6 | **前端重构** | 当前 1350 行单 HTML 文件，用 Vite + Preact/HTMX 拆组件 |
+| 7 | **知识库扩展** | 覆盖更多行业/岗位类型，可信度标注更细（directional 里区分"可引用方向 vs 可引用范围"） |
+| 8 | **LLM 调用链路追踪** | 加 Micrometer Tracing + OpenTelemetry，把 Agent 内部各步骤耗时和 token 消耗串成一条 trace |
+
+### 🟢 低成本 / 锦上添花
+
+| # | 方向 | 说明 |
+|---|------|------|
+| 9 | **CI/CD** | GitHub Actions 跑 mvn test + build，push 自动构建 Docker 镜像到 GitHub Container Registry |
+| 10 | **OpenAPI/Swagger** | 加 `springdoc-openapi-starter-webflux-ui`，接口自动生成文档 |
+| 11 | **Prompt 热更新** | Nacos 或 Apollo 管理系统提示词，支持运行时动态调整 |
+| 12 | **多语言支持** | 系统提示词里区分中文/英文，按用户语言自动切换 |
+
+---
 
 ## License
 
