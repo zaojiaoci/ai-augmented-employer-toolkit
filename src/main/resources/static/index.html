@@ -1102,6 +1102,20 @@
         // 这样打字机阶段只展示自然语言正文，不会把 JSON 源码滚给用户看。
         var RESULT_MARKER = '[[RESULT]]';
 
+        // 会话凭证由服务端随流式响应头下发；读取/清空历史消息时必须带回，
+        // 否则 /api/memory 会按未授权处理。管理员 token 不会下发到前端。
+        function rememberSessionToken(res) {
+            var token = res.headers.get('X-Session-Token');
+            if (token) {
+                localStorage.setItem('sessionToken:' + sessionId, token);
+            }
+        }
+
+        function sessionTokenHeaders() {
+            var token = localStorage.getItem('sessionToken:' + sessionId);
+            return token ? { 'X-Session-Token': token } : {};
+        }
+
         function toggleCaseBar() {
             document.getElementById('caseBar').classList.toggle('expanded');
         }
@@ -1145,6 +1159,7 @@
 
                 if (!res.ok) throw new Error('服务器返回 ' + res.status + '，请稍后重试');
 
+                rememberSessionToken(res);
                 var reader = res.body.getReader();
                 var decoder = new TextDecoder();
                 var buffer = '';
@@ -1238,6 +1253,7 @@
 
                 if (!res.ok) throw new Error('服务器返回 ' + res.status);
 
+                rememberSessionToken(res);
                 var reader = res.body.getReader();
                 var decoder = new TextDecoder();
                 var buffer = '';
@@ -1457,7 +1473,13 @@
             container.innerHTML = '<div class="memory-empty">加载中...</div>';
 
             try {
-                var res = await fetch('/api/memory/' + encodeURIComponent(sessionId));
+                var res = await fetch('/api/memory/' + encodeURIComponent(sessionId), {
+                    headers: sessionTokenHeaders()
+                });
+                if (res.status === 401) {
+                    container.innerHTML = '<div class="memory-empty">会话凭证已失效，请重新分析一次后再查看历史。</div>';
+                    return;
+                }
                 if (!res.ok) throw new Error('HTTP ' + res.status);
                 var data = await res.json();
 

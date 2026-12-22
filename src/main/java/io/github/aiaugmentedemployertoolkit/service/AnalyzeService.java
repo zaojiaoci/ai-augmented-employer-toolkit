@@ -1,39 +1,57 @@
 package io.github.aiaugmentedemployertoolkit.service;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.aiaugmentedemployertoolkit.config.SystemPrompt;
+import io.github.aiaugmentedemployertoolkit.dto.AnalysisStatus;
 import io.github.aiaugmentedemployertoolkit.dto.AnalyzeResponse;
-import io.github.aiaugmentedemployertoolkit.dto.DataGuard;
-import io.github.aiaugmentedemployertoolkit.dto.TaskBreakdown;
-import io.github.aiaugmentedemployertoolkit.dto.TransitionPath;
+import io.github.aiaugmentedemployertoolkit.service.pipeline.AnalysisContext;
+import io.github.aiaugmentedemployertoolkit.service.pipeline.AnalysisPipeline;
+import io.github.aiaugmentedemployertoolkit.service.pipeline.AnalysisPromptBuilder;
+import io.github.aiaugmentedemployertoolkit.service.pipeline.AnalysisResponseParser;
+import io.github.aiaugmentedemployertoolkit.service.pipeline.AnalysisVerifier;
+import io.github.aiaugmentedemployertoolkit.service.pipeline.OutputGuard;
+import io.github.aiaugmentedemployertoolkit.service.pipeline.stage.ConversationMemoryStage;
+import io.github.aiaugmentedemployertoolkit.service.pipeline.stage.InputValidationStage;
+import io.github.aiaugmentedemployertoolkit.service.pipeline.stage.OutputGuardStage;
+import io.github.aiaugmentedemployertoolkit.service.pipeline.stage.PromptAssemblyStage;
+import io.github.aiaugmentedemployertoolkit.service.pipeline.stage.RateLimitStage;
+import io.github.aiaugmentedemployertoolkit.service.pipeline.stage.ResultParsingStage;
+import io.github.aiaugmentedemployertoolkit.service.pipeline.stage.SessionHistoryStage;
+import io.github.aiaugmentedemployertoolkit.service.pipeline.stage.StanceGuardStage;
+import io.github.aiaugmentedemployertoolkit.service.pipeline.stage.UsageMetricsStage;
+import io.github.aiaugmentedemployertoolkit.service.pipeline.stage.VerifyStage;
+import io.github.aiaugmentedemployertoolkit.service.trace.AnalysisTraceStore;
+import io.github.aiaugmentedemployertoolkit.service.trace.RequestIds;
+import io.github.aiaugmentedemployertoolkit.service.trace.TraceStatus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.model.ChatResponse;
-import org.springframework.ai.converter.BeanOutputConverter;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.SignalType;
 import reactor.core.scheduler.Schedulers;
 import reactor.util.retry.Retry;
 
 import java.time.Duration;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 岗位自动化分析核心业务。
  * <p>
- * 相比改造前的变化：
- * 1. 格式指令只在 {@link #buildSystemPrompt} 一处注入，不再同时出现在系统提示词、
- *    {@code BeanOutputConverter} 和用户输入三处；
- * 2. 流式输出不再把 JSON 源码推给前端，正文与结构化结果分离（见 {@link ResultSplitter}）；
- * 3. 会话记忆只写入自然语言正文，不把上一轮的 JSON 塞回上下文；
- * 4. 补齐校验、限流、超时、重试与 token 统计。
+ * 本类只负责三件事：编排管线、处理模型生成边界（同步 call / 流式 stream）、
+ * 在校验失败时执行一次修复环路。校验、限流、历史、提示词、用量、记忆、立场、解析、护栏、校验
+ * 都在 {@link AnalysisPipeline} 的 Stage 中完成，同步与流式共用同一份阶段定义。
+ * <p>
+ * 环路形态：
+ * <pre>
+ * 生成 → 解析 → 校验 ──通过──▶ 输出
+ *            ▲          │
+ *            └── 修复 ◀──┘（最多 max-repairs 次）
+ * 仍不通过 → 返回 INSUFFICIENT_EVIDENCE，不伪造比例
+ * </pre>
  */
 @Service
 public class AnalyzeService {
@@ -43,29 +61,37 @@ public class AnalyzeService {
     /** 流式结果事件前缀，前端据此识别结构化结果 */
     public static final String RESULT_EVENT_PREFIX = "[[RESULT]]";
 
-    private static final String SYNC_LABEL = "analyze";
-    private static final String STREAM_LABEL = "analyze-stream";
-    private static final String RATE_LIMIT_KEY_SYNC = "analyze:sync";
-    private static final String RATE_LIMIT_KEY_STREAM = "analyze:stream";
-
-    private static final String DEFAULT_DISCLAIMER =
-            "该比率指「可自动化任务」占全部任务的比重，不等于人员缩减比例；可增强任务才是人机协作的主要机会。";
-
     private final ChatClient chatClient;
-    private final ConversationMemory memory;
-    private final InputValidator validator;
-    private final TokenBucketRateLimiter rateLimiter;
+    private final AnalysisPipeline pipeline;
+    private final AnalysisPromptBuilder promptBuilder;
+    private final AnalysisResponseParser parser;
+    private final OutputGuard outputGuard;
     private final LlmUsageMetrics metrics;
-    private final KnowledgeBaseService knowledgeBase;
-    private final ObjectMapper objectMapper;
-    private final BeanOutputConverter<AnalyzeResponse> outputConverter;
-    private final String baseSystemPrompt;
-    private final StanceGuard stanceGuard = new StanceGuard();
 
     private final long timeoutSeconds;
     private final long streamTimeoutSeconds;
     private final int maxRetries;
+    private final int maxRepairs;
+    private final AnalysisTraceStore traceStore;
 
+    /**
+     * 测试用构造器：修复次数默认 1 次，trace 存到独立的本地 store。
+     */
+    public AnalyzeService(ChatClient chatClient,
+                          SystemPrompt systemPrompt,
+                          ConversationMemory memory,
+                          InputValidator validator,
+                          TokenBucketRateLimiter rateLimiter,
+                          LlmUsageMetrics metrics,
+                          KnowledgeBaseService knowledgeBase,
+                          long timeoutSeconds,
+                          long streamTimeoutSeconds,
+                          int maxRetries) {
+        this(chatClient, systemPrompt, memory, validator, rateLimiter, metrics, knowledgeBase,
+                timeoutSeconds, streamTimeoutSeconds, maxRetries, 1, new AnalysisTraceStore(200));
+    }
+
+    @Autowired
     public AnalyzeService(ChatClient chatClient,
                           SystemPrompt systemPrompt,
                           ConversationMemory memory,
@@ -75,43 +101,59 @@ public class AnalyzeService {
                           KnowledgeBaseService knowledgeBase,
                           @Value("${app.analysis.timeout-seconds:120}") long timeoutSeconds,
                           @Value("${app.analysis.stream-timeout-seconds:180}") long streamTimeoutSeconds,
-                          @Value("${app.analysis.max-retries:2}") int maxRetries) {
+                          @Value("${app.analysis.max-retries:2}") int maxRetries,
+                          @Value("${app.analysis.max-repairs:1}") int maxRepairs,
+                          AnalysisTraceStore traceStore) {
         this.chatClient = chatClient;
-        this.baseSystemPrompt = systemPrompt.text();
-        this.memory = memory;
-        this.validator = validator;
-        this.rateLimiter = rateLimiter;
         this.metrics = metrics;
-        this.knowledgeBase = knowledgeBase;
-        this.objectMapper = new ObjectMapper();
-        this.outputConverter = new BeanOutputConverter<>(AnalyzeResponse.class);
+        this.traceStore = traceStore;
+        this.promptBuilder = new AnalysisPromptBuilder(systemPrompt);
+        this.parser = new AnalysisResponseParser();
+        this.outputGuard = new OutputGuard(knowledgeBase, new StanceGuard());
+        this.pipeline = AnalysisPipeline.builder()
+                .before(new InputValidationStage(validator))
+                .before(new RateLimitStage(rateLimiter))
+                .before(new SessionHistoryStage(memory))
+                .before(new PromptAssemblyStage(promptBuilder, validator))
+                .after(new UsageMetricsStage(metrics))
+                .after(new ConversationMemoryStage(memory))
+                .after(new StanceGuardStage(outputGuard))
+                .after(new ResultParsingStage(parser))
+                .after(new VerifyStage(new AnalysisVerifier()))
+                .after(new OutputGuardStage(outputGuard, parser))
+                .build();
         this.timeoutSeconds = Math.max(1, timeoutSeconds);
         this.streamTimeoutSeconds = Math.max(1, streamTimeoutSeconds);
         this.maxRetries = Math.max(0, maxRetries);
+        this.maxRepairs = Math.max(0, maxRepairs);
+
+        log.info("分析管线已装配：before={} after={} maxRepairs={}",
+                pipeline.beforeStageNames(), pipeline.afterStageNames(), this.maxRepairs);
     }
 
     /**
-     * 同步分析：校验 → 限流 → 调用 → 结构化解析。
+     * 同步分析：管线前置 → 生成 → 管线后置 →（校验失败时）修复重跑。
      */
     public AnalyzeResponse analyze(String jobDescription) {
-        String input = validator.validate(jobDescription);
-        if (!rateLimiter.tryAcquire(RATE_LIMIT_KEY_SYNC)) {
-            throw new RateLimitExceededException("分析请求过于频繁，请稍后再试");
+        AnalysisContext context = new AnalysisContext(
+                AnalysisContext.Mode.SYNC, null, jobDescription, RequestIds.current());
+        try {
+            pipeline.runBefore(context);
+        } catch (RuntimeException e) {
+            traceStore.record(context.finishTrace(TraceStatus.ERROR, rootMessage(e)));
+            throw e;
         }
 
         try {
-            AnalyzeResponse response = Mono.fromCallable(() -> callOnce(input))
-                    .subscribeOn(Schedulers.boundedElastic())
-                    .timeout(Duration.ofSeconds(timeoutSeconds))
-                    .retryWhen(Retry.backoff(maxRetries, Duration.ofMillis(400))
-                            .maxBackoff(Duration.ofSeconds(4))
-                            .filter(e -> !(e instanceof IllegalArgumentException)))
-                    .block();
-            applyGuard(response);
+            AnalyzeResponse response = executeSyncWithRepair(context);
+            traceStore.record(context.finishTrace(context.resolveTraceStatus(), context.getTraceError()));
             return response;
         } catch (RuntimeException e) {
-            metrics.recordError(SYNC_LABEL);
-            throw new IllegalStateException("AI 分析失败：" + rootMessage(e), e);
+            metrics.recordError(context.label());
+            String message = rootMessage(e);
+            context.setTraceError(message);
+            traceStore.record(context.finishTrace(TraceStatus.ERROR, message));
+            throw new IllegalStateException("AI 分析失败：" + message, e);
         }
     }
 
@@ -120,325 +162,276 @@ public class AnalyzeService {
      * <p>
      * 首次分析（无历史）时系统会追加结构化输出要求；追问时不追加，返回自由文本。
      * 输出由两类事件组成：普通正文片段，以及最后一条以 {@link #RESULT_EVENT_PREFIX} 开头的结构化结果。
+     * <p>
+     * 流式正文已经下发，无法回改；因此修复只重跑结构化结果，不重发正文。
      */
     public Flux<String> analyzeStream(String sessionId, String userText) {
-        final String input;
+        AnalysisContext context = new AnalysisContext(
+                AnalysisContext.Mode.STREAM, sessionId, userText, RequestIds.current());
         try {
-            input = validator.validate(userText);
-        } catch (IllegalArgumentException e) {
+            pipeline.runBefore(context);
+        } catch (RuntimeException e) {
+            traceStore.record(context.finishTrace(TraceStatus.ERROR, rootMessage(e)));
             return Flux.error(e);
         }
-        if (!rateLimiter.tryAcquire(RATE_LIMIT_KEY_STREAM)) {
-            return Flux.error(new RateLimitExceededException("分析请求过于频繁，请稍后再试"));
-        }
 
-        List<Message> history = memory.history(sessionId);
-        boolean firstTurn = history.isEmpty();
+        // 流式请求的第一次尝试从这里开始计时；subscribe 之后才真正调用模型
+        context.beginAttempt();
 
         ResultSplitter splitter = new ResultSplitter();
         AtomicReference<ChatResponse> lastResponseWithUsage = new AtomicReference<>();
 
         Flux<String> body = chatClient.prompt()
-                .system(buildSystemPrompt(firstTurn, true))
-                .messages(history)
-                .user(validator.wrapAsUntrusted(input))
+                .system(context.getSystemPrompt())
+                .messages(context.getHistory())
+                .user(context.getUserMessage())
                 .stream()
                 .chatResponse()
                 .timeout(Duration.ofSeconds(streamTimeoutSeconds))
                 .doOnNext(response -> {
-                    if (response != null && response.getMetadata() != null
-                            && response.getMetadata().getUsage() != null) {
+                    if (hasUsage(response)) {
                         lastResponseWithUsage.set(response);
                     }
                 })
                 .map(AnalyzeService::textOf)
                 .filter(text -> !text.isEmpty())
                 .map(splitter::accept)
-                .map(this::guardVisiblePiece)
+                .map(outputGuard::sanitize)
                 .filter(piece -> !piece.isEmpty());
 
         Flux<String> tail = Flux.defer(() -> {
-            metrics.record(STREAM_LABEL, lastResponseWithUsage.get());
-            String visibleText = splitter.getVisibleText();
-            memory.append(sessionId, input, visibleText);
-
-            // 立场护栏：对整段可见正文做一次检测，命中即告警（正文已流式下发，无法回改，仅告警）
-            if (stanceGuard.detectsReplacementFraming(visibleText)) {
-                log.warn("立场护栏触发（流式正文）：输出出现替代/裁员式表述 {}",
-                        stanceGuard.matchedPhrases(visibleText));
-            }
-
-            String rest = guardText(splitter.drainVisible());
-
-            String rawResult = splitter.drainResult();
-            String json = compactJson(extractJson(rawResult));
-            AnalyzeResponse resultResponse = null;
-            if (!json.isEmpty()) {
-                resultResponse = parseResponse(rawResult);
-                if (resultResponse != null) {
-                    applyGuard(resultResponse);
-                    try {
-                        json = compactJson(objectMapper.writeValueAsString(resultResponse));
-                    } catch (Exception e) {
-                        log.warn("转岗结果序列化失败，回退为原始 JSON：{}", e.getMessage());
-                    }
-                }
-            }
-            if (json.isEmpty()) {
-                log.warn("流式输出未包含结构化结果（模型未遵守分隔标记），本次只返回正文");
-                return rest.isEmpty() ? Flux.<String>empty() : Flux.just(rest);
-            }
-            String resultEvent = RESULT_EVENT_PREFIX + json;
-            return rest.isEmpty() ? Flux.just(resultEvent) : Flux.just(rest, resultEvent);
+            context.setLastResponse(lastResponseWithUsage.get());
+            context.setVisibleText(splitter.getVisibleText());
+            context.setRestText(splitter.drainVisible());
+            context.setRawResult(splitter.drainResult());
+            pipeline.runAfter(context);
+            context.endAttempt(context.getVerificationError(), null);
+            return repairStream(context).thenMany(Flux.defer(() -> emit(context)));
         });
 
         return body.concatWith(tail)
                 .onErrorResume(error -> {
-                    metrics.recordError(STREAM_LABEL);
-                    return Flux.error(new IllegalStateException("AI 分析失败：" + rootMessage(error), error));
+                    metrics.recordError(context.label());
+                    String message = rootMessage(error);
+                    context.setTraceError(message);
+                    return Flux.error(new IllegalStateException("AI 分析失败：" + message, error));
+                })
+                .doFinally(signal -> {
+                    TraceStatus status;
+                    String error;
+                    if (signal == SignalType.ON_ERROR) {
+                        status = TraceStatus.ERROR;
+                        error = context.getTraceError();
+                    } else if (signal == SignalType.CANCEL) {
+                        status = TraceStatus.CANCELLED;
+                        error = "client cancelled";
+                    } else {
+                        status = context.resolveTraceStatus();
+                        error = context.getTraceError();
+                    }
+                    traceStore.record(context.finishTrace(status, error));
                 });
     }
 
     /**
-     * 构建系统提示词。
-     * <p>
-     * 结构化输出的格式指令只在这里注入一次：需要 JSON 时追加 {@code BeanOutputConverter} 生成的 schema，
-     * 追问时不追加，避免格式指令污染对话。
+     * 同步修复环路：首次生成 → 解析 → 校验；失败则带校验原因重跑，最多 maxRepairs 次。
      */
-    String buildSystemPrompt(boolean structured, boolean streaming) {
-        if (!structured) {
-            return baseSystemPrompt;
-        }
-        StringBuilder sb = new StringBuilder(baseSystemPrompt)
-                .append("\n\n## 输出格式\n")
-                .append(outputConverter.getFormat());
+    private AnalyzeResponse executeSyncWithRepair(AnalysisContext context) {
+        runAttempt(context, true);
 
-        if (streaming) {
-            sb.append("\n\n## 流式输出约定\n")
-                    .append("你的回答会被流式展示给用户，请按以下顺序输出：\n")
-                    .append("1. 先输出面向人的自然语言分析正文，可以使用 Markdown；\n")
-                    .append("2. 正文结束后，在单独一行输出标记 ")
-                    .append(ResultSplitter.PRIMARY_MARKER)
-                    .append("；\n")
-                    .append("3. 标记之后输出严格符合上述格式的 JSON，不要再用代码块包裹。\n");
-        } else {
-            sb.append("\n\n请只输出 JSON，不要输出任何其他文字。\n");
+        while (context.getVerificationError() != null && context.getRepairAttempts() < maxRepairs) {
+            log.warn("分析结果未通过校验，触发第 {} 次修复：{}",
+                    context.getRepairAttempts() + 1, context.getVerificationError());
+            context.prepareRepair(context.getVerificationError());
+            // 修复轮只要求纯 JSON，避免又输出正文
+            context.setSystemPrompt(promptBuilder.build(true, false));
+            try {
+                runAttempt(context, false);
+            } catch (RuntimeException e) {
+                metrics.recordError(context.label());
+                String message = rootMessage(e);
+                log.warn("修复调用失败，降级为证据不足：{}", message);
+                context.setTraceError(message);
+                context.setVerificationError("修复调用失败：" + message);
+                break;
+            }
         }
-        return sb.toString();
-    }
 
-    private AnalyzeResponse callOnce(String input) {
-        ChatResponse response = chatClient.prompt()
-                .system(buildSystemPrompt(true, false))
-                .user(validator.wrapAsUntrusted(input))
-                .call()
-                .chatResponse();
-        metrics.record(SYNC_LABEL, response);
-        return parseResponse(textOf(response));
+        if (context.getVerificationError() != null) {
+            log.warn("修复后仍未通过校验，返回证据不足：{}", context.getVerificationError());
+            AnalyzeResponse fallback = insufficientEvidence(context.getVerificationError());
+            context.setResponse(fallback);
+            return fallback;
+        }
+        return context.getResponse();
     }
 
     /**
-     * 解析 LLM 返回文本：优先 {@code BeanOutputConverter}，失败回退手动解析，再失败回退纯文本。
+     * 执行一次「生成 → 后置管线」，并保证无论成功失败都关闭 trace 尝试。
+     */
+    private void runAttempt(AnalysisContext context, boolean withRetry) {
+        context.beginAttempt();
+        try {
+            invokeModel(context, withRetry);
+            pipeline.runAfter(context);
+            context.endAttempt(context.getVerificationError(), null);
+        } catch (RuntimeException e) {
+            String message = rootMessage(e);
+            context.endAttempt(context.getVerificationError(), message);
+            throw e;
+        }
+    }
+
+    /**
+     * 调用模型并写回上下文。修复轮次不叠加重试，避免成本成倍放大。
+     */
+    private void invokeModel(AnalysisContext context, boolean withRetry) {
+        Mono<ChatResponse> call = Mono.fromCallable(() -> callModel(context))
+                .subscribeOn(Schedulers.boundedElastic())
+                .timeout(Duration.ofSeconds(timeoutSeconds));
+        if (withRetry) {
+            call = call.retryWhen(Retry.backoff(maxRetries, Duration.ofMillis(400))
+                    .maxBackoff(Duration.ofSeconds(4))
+                    .filter(e -> !(e instanceof IllegalArgumentException)));
+        }
+        ChatResponse response = call.block();
+        context.setLastResponse(response);
+        context.setRawOutput(textOf(response));
+    }
+
+    /**
+     * 流式修复环路：只重跑结构化结果，失败也不影响已下发的正文。
+     */
+    private Mono<Void> repairStream(AnalysisContext context) {
+        return Mono.defer(() -> {
+            if (!needsRepair(context)) {
+                return Mono.empty();
+            }
+            log.warn("流式结果未通过校验，触发第 {} 次修复：{}",
+                    context.getRepairAttempts() + 1, context.getVerificationError());
+            context.prepareRepair(context.getVerificationError());
+            context.setSystemPrompt(promptBuilder.build(true, false));
+            context.beginAttempt();
+
+            return Mono.fromCallable(() -> callModel(context))
+                    .subscribeOn(Schedulers.boundedElastic())
+                    .timeout(Duration.ofSeconds(timeoutSeconds))
+                    .doOnNext(response -> {
+                        context.setLastResponse(response);
+                        context.setRawOutput(textOf(response));
+                        context.setRawResult(textOf(response));
+                        pipeline.runAfter(context);
+                        context.endAttempt(context.getVerificationError(), null);
+                    })
+                    .onErrorResume(error -> {
+                        metrics.recordError(context.label());
+                        String message = rootMessage(error);
+                        log.warn("修复调用失败，保留正文并放弃结构化结果：{}", message);
+                        context.endAttempt(null, message);
+                        context.setTraceError(message);
+                        context.setVerificationError("修复调用失败：" + message);
+                        return Mono.empty();
+                    })
+                    .then(Mono.defer(() -> repairStream(context)));
+        });
+    }
+
+    private boolean needsRepair(AnalysisContext context) {
+        return context.isStructuredExpected()
+                && context.getVerificationError() != null
+                && context.getRepairAttempts() < maxRepairs;
+    }
+
+    /**
+     * 修复后仍无法得到可信结果时，显式返回「证据不足」，而不是编一个中性比例。
+     */
+    private AnalyzeResponse insufficientEvidence(String reason) {
+        AnalyzeResponse response = new AnalyzeResponse();
+        response.setAutomationRatio(null);
+        response.setSummary("证据不足，暂时无法给出可靠的任务自动化比例。"
+                + (reason == null || reason.isBlank() ? "" : "校验未通过：" + reason + "。")
+                + "请补充更具体的岗位职责、任务清单或工作流程后重试。");
+        response.setRatioBasis("");
+        response.setRatioDisclaimer(AnalysisResponseParser.DEFAULT_DISCLAIMER);
+        response.setStatus(AnalysisStatus.INSUFFICIENT_EVIDENCE);
+        return response;
+    }
+
+    private ChatResponse callModel(AnalysisContext context) {
+        return chatClient.prompt()
+                .system(context.getSystemPrompt())
+                .user(context.getUserMessage())
+                .call()
+                .chatResponse();
+    }
+
+    /**
+     * 把管线产物转换成 SSE 事件：先补发正文尾部，再补发结构化结果。
+     * 校验未通过时不发结构化事件，避免前端拿到不可信卡片。
+     */
+    private Flux<String> emit(AnalysisContext context) {
+        String rest = context.getRestText();
+        Flux<String> events;
+
+        if (context.getVerificationError() != null) {
+            log.warn("结构化结果未通过校验，本次只返回正文：{}", context.getVerificationError());
+            events = rest.isEmpty() ? Flux.empty() : Flux.just(rest);
+        } else {
+            String resultJson = context.getResultJson();
+            if (resultJson.isEmpty()) {
+                log.warn("流式输出未包含结构化结果（模型未遵守分隔标记），本次只返回正文");
+                events = rest.isEmpty() ? Flux.empty() : Flux.just(rest);
+            } else {
+                String resultEvent = RESULT_EVENT_PREFIX + resultJson;
+                events = rest.isEmpty() ? Flux.just(resultEvent) : Flux.just(rest, resultEvent);
+            }
+        }
+
+        // 正常完成时在这里落 trace，保证客户端收到结束信号前记录已存在；
+        // doFinally 只作为异常/取消路径的兜底，finishTrace 幂等。
+        traceStore.record(context.finishTrace(context.resolveTraceStatus(), context.getTraceError()));
+        return events;
+    }
+
+    private static boolean hasUsage(ChatResponse response) {
+        return response != null
+                && response.getMetadata() != null
+                && response.getMetadata().getUsage() != null;
+    }
+
+    /**
+     * 构建系统提示词。保留该入口便于测试与外部排查，具体装配在 {@link AnalysisPromptBuilder}。
+     */
+    String buildSystemPrompt(boolean structured, boolean streaming) {
+        return promptBuilder.build(structured, streaming);
+    }
+
+    /**
+     * 供测试读取本次服务实例的 trace。
+     */
+    AnalysisTraceStore traceStore() {
+        return traceStore;
+    }
+
+    /**
+     * 解析 LLM 返回文本。保留该入口便于测试与外部排查，具体解析在 {@link AnalysisResponseParser}。
      */
     AnalyzeResponse parseResponse(String rawResponse) {
-        try {
-            return outputConverter.convert(rawResponse);
-        } catch (Exception e) {
-            log.debug("BeanOutputConverter 解析失败，尝试手动 JSON 解析: {}", e.getMessage());
-        }
-        return parseJsonManually(rawResponse);
+        return parser.parse(rawResponse);
     }
 
-    private AnalyzeResponse parseJsonManually(String rawResponse) {
-        try {
-            String json = extractJson(rawResponse);
-            JsonNode node = objectMapper.readTree(json);
-
-            double ratio = Math.max(0.0, Math.min(1.0, node.path("automationRatio").asDouble(0.5)));
-            String summary = node.path("summary").asText("无法解析分析结果");
-
-            return new AnalyzeResponse(
-                    ratio,
-                    summary,
-                    parseTaskBreakdown(node.path("taskBreakdown")),
-                    node.path("ratioBasis").asText(""),
-                    node.path("ratioDisclaimer").asText(DEFAULT_DISCLAIMER),
-                    parseTransitionPath(node.path("transitionPath")),
-                    null);
-        } catch (Exception e) {
-            log.warn("解析 LLM 返回 JSON 失败，使用原始文本作为 summary: {}", e.getMessage());
-            return new AnalyzeResponse(
-                    0.5,
-                    rawResponse,
-                    null,
-                    "",
-                    DEFAULT_DISCLAIMER,
-                    new TransitionPath(
-                            List.of("请重新分析以获取转岗建议"),
-                            "待评估",
-                            "待评估",
-                            "每个岗位都有可迁移的核心价值，转岗不是从零开始。"),
-                    null);
-        }
-    }
-
-    private TaskBreakdown parseTaskBreakdown(JsonNode node) {
-        if (node == null || node.isMissingNode()) {
-            return null;
-        }
-        return new TaskBreakdown(
-                toStringList(node.path("automatable")),
-                toStringList(node.path("augmentable")),
-                toStringList(node.path("humanOnly")));
-    }
-
-    private TransitionPath parseTransitionPath(JsonNode node) {
-        if (node == null || node.isMissingNode()) {
-            return new TransitionPath(
-                    List.of("请重新分析以获取转岗建议"),
-                    "待评估",
-                    "待评估",
-                    "每个岗位都有可迁移的核心价值，转岗不是从零开始。");
-        }
-
-        List<String> skills = toStringList(node.path("transferableSkills"));
-
-        return new TransitionPath(
-                skills.isEmpty() ? List.of("待补充") : skills,
-                node.path("suggestedRole").asText("待评估"),
-                node.path("skillGap").asText("待评估"),
-                node.path("encouragement").asText("你的经验是宝贵的资产，转岗是在此之上叠加新能力。"));
-    }
-
-    private static List<String> toStringList(JsonNode node) {
-        List<String> values = new ArrayList<>();
-        if (node != null && node.isArray()) {
-            node.forEach(item -> {
-                String text = item.asText("").trim();
-                if (!text.isEmpty()) {
-                    values.add(text);
-                }
-            });
-        }
-        return values;
+    /**
+     * 压缩为单行 JSON。保留该入口便于测试与外部排查。
+     */
+    String compactJson(String json) {
+        return parser.compactJson(json);
     }
 
     /**
      * 去掉模型可能添加的 Markdown 代码围栏。
      */
     static String extractJson(String raw) {
-        if (raw == null) {
-            return "";
-        }
-        String trimmed = raw.trim();
-        if (trimmed.startsWith("```json")) {
-            trimmed = trimmed.substring(7);
-        } else if (trimmed.startsWith("```")) {
-            trimmed = trimmed.substring(3);
-        }
-        if (trimmed.endsWith("```")) {
-            trimmed = trimmed.substring(0, trimmed.length() - 3);
-        }
-        return trimmed.trim();
-    }
-
-    /**
-     * 压缩为单行 JSON。SSE 按行传输，多行 JSON 会被拆成多个 data 事件，前端难以还原。
-     */
-    String compactJson(String json) {
-        if (json == null || json.isEmpty()) {
-            return "";
-        }
-        try {
-            return objectMapper.readTree(json).toString();
-        } catch (Exception e) {
-            log.debug("JSON 无法规范化，退化为删除换行: {}", e.getMessage());
-            return json.replace("\r", "").replace("\n", " ");
-        }
-    }
-
-    /**
-     * 对单行流式可见片段做示意数据脱敏（不影响打字机效果，仅替换命中的数值片段）。
-     */
-    private String guardVisiblePiece(String piece) {
-        return guardText(piece);
-    }
-
-    /**
-     * 示意数据硬护栏：对一段文本脱敏。无护栏（知识库尚未加载/无 illustrative 文档）时原样返回。
-     */
-    private String guardText(String text) {
-        IllustrativeDataGuard guard = knowledgeBase == null ? null : knowledgeBase.getGuard();
-        if (guard == null || text == null) {
-            return text == null ? "" : text;
-        }
-        return guard.check(text).sanitized();
-    }
-
-    /**
-     * 对解析后的结构化结果施加两道输出层护栏，并写入 {@link DataGuard} 检测结果：
-     * 1. 示意数据硬护栏——脱敏 summary / skillGap / encouragement 中的 illustrative 数值；
-     * 2. 立场护栏——检测转岗建议是否出现「被替代 / 裁员」式立场失当表述。
-     */
-    void applyGuard(AnalyzeResponse response) {
-        if (response == null) {
-            return;
-        }
-        IllustrativeDataGuard ig = knowledgeBase == null ? null : knowledgeBase.getGuard();
-        boolean leak = false;
-        List<String> leaked = new ArrayList<>();
-
-        if (ig != null) {
-            if (response.getSummary() != null) {
-                IllustrativeDataGuard.Result r = ig.check(response.getSummary());
-                if (r.leakDetected()) {
-                    leak = true;
-                    leaked.addAll(r.leakedFragments());
-                    response.setSummary(r.sanitized());
-                }
-            }
-            TransitionPath tp = response.getTransitionPath();
-            if (tp != null) {
-                if (tp.getSkillGap() != null) {
-                    IllustrativeDataGuard.Result r = ig.check(tp.getSkillGap());
-                    if (r.leakDetected()) {
-                        leak = true;
-                        leaked.addAll(r.leakedFragments());
-                        tp.setSkillGap(r.sanitized());
-                    }
-                }
-                if (tp.getEncouragement() != null) {
-                    IllustrativeDataGuard.Result r = ig.check(tp.getEncouragement());
-                    if (r.leakDetected()) {
-                        leak = true;
-                        leaked.addAll(r.leakedFragments());
-                        tp.setEncouragement(r.sanitized());
-                    }
-                }
-                // suggestedRole / transferableSkills 是岗位名称或能力名，不含示意数值，跳过
-            }
-        }
-
-        StringBuilder stanceText = new StringBuilder();
-        if (response.getSummary() != null) {
-            stanceText.append(response.getSummary()).append("\n");
-        }
-        TransitionPath tp = response.getTransitionPath();
-        if (tp != null) {
-            if (tp.getSuggestedRole() != null) stanceText.append(tp.getSuggestedRole()).append("\n");
-            if (tp.getSkillGap() != null) stanceText.append(tp.getSkillGap()).append("\n");
-            if (tp.getEncouragement() != null) stanceText.append(tp.getEncouragement());
-        }
-        List<String> stance = stanceGuard.matchedPhrases(stanceText.toString());
-        boolean stanceHit = !stance.isEmpty();
-        if (stanceHit) {
-            log.warn("立场护栏触发：转岗建议出现替代/裁员式表述 {}", stance);
-        }
-        if (leak) {
-            log.warn("示意数据硬护栏触发：输出泄露 illustrative 数值 {}，已脱敏", leaked);
-        }
-
-        response.setDataGuard(new DataGuard(leak, leaked, stanceHit, stance));
+        return AnalysisResponseParser.extractJson(raw);
     }
 
     static String textOf(ChatResponse response) {

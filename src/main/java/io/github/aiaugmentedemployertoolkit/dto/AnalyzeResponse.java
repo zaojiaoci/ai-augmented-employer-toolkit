@@ -12,7 +12,7 @@ import lombok.NoArgsConstructor;
 public class AnalyzeResponse {
 
     @JsonPropertyDescription("自动化替代比率，0.0到1.0之间的数值，由任务拆解推导得出，表示「可自动化任务」占全部任务的比重；0表示几乎无任务可自动化，1表示几乎全部任务可自动化")
-    private double automationRatio;
+    private Double automationRatio;
 
     @JsonPropertyDescription("一段简洁的分析摘要，说明该岗位的自动化潜力、哪些任务容易被替代、哪些需要人类判断")
     private String summary;
@@ -32,5 +32,23 @@ public class AnalyzeResponse {
     @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
     @JsonPropertyDescription("服务端对输出施加的数据可信度与立场护栏检测结果；模型不会产出此字段，由服务在解析后注入")
     private DataGuard dataGuard;
+
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    @JsonPropertyDescription("服务端判定的结果状态；模型不会产出此字段，由服务在校验后注入")
+    private AnalysisStatus status;
+
+    /**
+     * 兼容既有调用方的 7 参构造：默认视为首次输出即通过校验。
+     */
+    public AnalyzeResponse(double automationRatio,
+                           String summary,
+                           TaskBreakdown taskBreakdown,
+                           String ratioBasis,
+                           String ratioDisclaimer,
+                           TransitionPath transitionPath,
+                           DataGuard dataGuard) {
+        this(automationRatio, summary, taskBreakdown, ratioBasis, ratioDisclaimer,
+                transitionPath, dataGuard, AnalysisStatus.OK);
+    }
 
 }

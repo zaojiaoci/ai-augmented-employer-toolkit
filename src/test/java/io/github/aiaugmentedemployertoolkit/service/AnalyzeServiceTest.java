@@ -1,9 +1,12 @@
 package io.github.aiaugmentedemployertoolkit.service;
 
 import io.github.aiaugmentedemployertoolkit.config.SystemPrompt;
+import io.github.aiaugmentedemployertoolkit.dto.AnalysisStatus;
 import io.github.aiaugmentedemployertoolkit.dto.AnalyzeResponse;
 import io.github.aiaugmentedemployertoolkit.service.IllustrativeDataGuard;
 import io.github.aiaugmentedemployertoolkit.service.KnowledgeBaseService;
+import io.github.aiaugmentedemployertoolkit.service.trace.AnalysisTrace;
+import io.github.aiaugmentedemployertoolkit.service.trace.TraceStatus;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -25,6 +28,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -66,15 +70,30 @@ class AnalyzeServiceTest {
     }
 
     @Test
-    void analyzeFallsBackToRawTextWhenModelReturnsProse() {
+    void returnsInsufficientEvidenceWhenModelKeepsReturningProse() {
         AnalyzeService service = defaultService("这不是 JSON，只是一段自然语言。", List.of());
 
         AnalyzeResponse response = service.analyze("订单录入");
 
-        assertEquals(0.5, response.getAutomationRatio(), 0.0001);
-        assertTrue(response.getSummary().contains("这不是 JSON"));
-        assertNotNull(response.getTransitionPath());
+        assertEquals(AnalysisStatus.INSUFFICIENT_EVIDENCE, response.getStatus());
+        assertNull(response.getAutomationRatio(), "证据不足时不应伪造比例");
+        assertNull(response.getTaskBreakdown(), "证据不足时不应伪造任务拆解");
+        assertTrue(response.getSummary().contains("证据不足"));
         assertNotNull(response.getRatioDisclaimer(), "兜底时也必须给出防误读说明");
+    }
+
+    @Test
+    void repairsOnceWhenFirstOutputFailsVerification() {
+        SequencedChatModel model = new SequencedChatModel(List.of("这不是 JSON", RESULT_JSON));
+        AnalyzeService service = serviceWithModel(model);
+
+        AnalyzeResponse response = service.analyze("订单录入");
+
+        assertEquals(AnalysisStatus.REPAIRED, response.getStatus());
+        assertEquals(0.6, response.getAutomationRatio(), 0.0001);
+        assertEquals(2, model.callCount(), "首次失败后应只修复一次");
+        assertTrue(capturedPrompts.get(1).getUserMessage().getText().contains("未通过校验"),
+                "修复轮应把校验原因回喂给模型");
     }
 
     @Test
@@ -201,6 +220,19 @@ class AnalyzeServiceTest {
     }
 
     @Test
+    void streamRepairsStructuredResultWhenMarkerIsMissing() {
+        // 首轮流式只有正文；修复调用返回合法 JSON，结果事件应被补发
+        AnalyzeService service = defaultService(RESULT_JSON, List.of("分析正文。"));
+
+        List<String> events = service.analyzeStream("s1", "订单录入").collectList().block();
+
+        assertNotNull(events);
+        assertEquals(2, events.size());
+        assertEquals("分析正文。", events.get(0));
+        assertTrue(events.get(1).startsWith(AnalyzeService.RESULT_EVENT_PREFIX));
+    }
+
+    @Test
     void streamRejectsBlankInput() {
         AnalyzeService service = defaultService("", List.of());
 
@@ -236,6 +268,64 @@ class AnalyzeServiceTest {
 
         assertEquals(1, metrics.snapshot().callCount());
         assertEquals(100, metrics.snapshot().promptTokens());
+    }
+
+    // ---------- 请求级 trace ----------
+
+    @Test
+    void traceRecordsAttemptTokensAndOutcome() {
+        AnalyzeService service = defaultService(RESULT_JSON, List.of());
+
+        service.analyze("订单录入");
+
+        AnalysisTrace trace = service.traceStore().recent(1).get(0);
+        assertEquals("SYNC", trace.mode());
+        assertEquals(TraceStatus.OK, trace.status());
+        assertEquals(1, trace.attemptCount());
+        assertEquals(150, trace.attempts().get(0).usage().totalTokens());
+        assertNull(trace.attempts().get(0).verificationError());
+    }
+
+    @Test
+    void traceLinksVerificationReasonToRepairAttempt() {
+        SequencedChatModel model = new SequencedChatModel(List.of("这不是 JSON", RESULT_JSON));
+        AnalyzeService service = serviceWithModel(model);
+
+        service.analyze("订单录入");
+
+        AnalysisTrace trace = service.traceStore().recent(1).get(0);
+        assertEquals(TraceStatus.REPAIRED, trace.status());
+        assertEquals(2, trace.attemptCount());
+        assertEquals("未能解析出结构化结果", trace.attempts().get(0).verificationError());
+        assertNull(trace.attempts().get(1).verificationError());
+        assertEquals(300, trace.attempts().stream().mapToLong(a -> a.usage().totalTokens()).sum(),
+                "两次调用都应计入 token 消耗");
+    }
+
+    @Test
+    void traceMarksInsufficientEvidenceAfterRepairFails() {
+        AnalyzeService service = defaultService("这不是 JSON", List.of());
+
+        service.analyze("订单录入");
+
+        AnalysisTrace trace = service.traceStore().recent(1).get(0);
+        assertEquals(TraceStatus.INSUFFICIENT_EVIDENCE, trace.status());
+        assertEquals(2, trace.attemptCount());
+    }
+
+    @Test
+    void traceRecordsStreamRepair() {
+        AnalyzeService service = defaultService(RESULT_JSON, List.of("分析正文。"));
+
+        service.analyzeStream("s1", "订单录入").collectList().block();
+
+        AnalysisTrace trace = service.traceStore().recent(1).get(0);
+        assertEquals("STREAM", trace.mode());
+        assertEquals(TraceStatus.REPAIRED, trace.status());
+        assertEquals(2, trace.attemptCount());
+        assertNotNull(trace.attempts().get(0).verificationError());
+        assertNull(trace.attempts().get(1).verificationError());
+        assertEquals(300, trace.attempts().stream().mapToLong(a -> a.usage().totalTokens()).sum());
     }
 
     // ---------- 提示词构建 ----------
@@ -316,6 +406,22 @@ class AnalyzeServiceTest {
         return serviceWith(syncText, streamTokens, validator, limiter, memory, metrics, mock(KnowledgeBaseService.class));
     }
 
+    /**
+     * 直接注入自定义 ChatModel，用于验证多轮生成（修复）行为。
+     */
+    private AnalyzeService serviceWithModel(ChatModel model) {
+        return new AnalyzeService(ChatClient.builder(model).build(),
+                new SystemPrompt(BASE_PROMPT),
+                new InMemoryConversationMemory(16, Duration.ofMinutes(60), 100),
+                new InputValidator(2000),
+                new TokenBucketRateLimiter(100, 100, 100),
+                new LlmUsageMetrics(),
+                mock(KnowledgeBaseService.class),
+                10,
+                10,
+                0);
+    }
+
     // ---------- 输出层护栏 ----------
 
     @Test
@@ -356,10 +462,10 @@ class AnalyzeServiceTest {
         KnowledgeBaseService kb = mock(KnowledgeBaseService.class);
         when(kb.getGuard()).thenReturn(null); // 无 illustrative 护栏，仅验证立场护栏
 
-        String framingJson = "{\"automationRatio\":0.9,\"summary\":\"该岗位可被完全自动化。\","
+        String framingJson = "{\"automationRatio\":0.33,\"summary\":\"该岗位可被完全自动化。\","
                 + "\"taskBreakdown\":{\"automatable\":[\"订单录入\"],\"augmentable\":[\"数据核对\"],"
                 + "\"humanOnly\":[\"客户沟通\"]},"
-                + "\"ratioBasis\":\"5 项任务中 4 项可自动化\","
+                + "\"ratioBasis\":\"3 项任务中 1 项可自动化\","
                 + "\"ratioDisclaimer\":\"这是任务占比，不是裁员比例\","
                 + "\"transitionPath\":{\"transferableSkills\":[\"客户沟通\"],"
                 + "\"suggestedRole\":\"待评估\","
@@ -417,6 +523,39 @@ class AnalyzeServiceTest {
                 responses.add(response(streamTokens.get(i), last));
             }
             return Flux.fromIterable(responses);
+        }
+    }
+
+    /**
+     * 按顺序返回 sync 响应，用于验证「首次失败 → 修复成功」的环路。
+     */
+    private final class SequencedChatModel implements ChatModel {
+
+        private final List<String> texts;
+        private int index;
+        private int callCount;
+
+        private SequencedChatModel(List<String> texts) {
+            this.texts = texts;
+        }
+
+        @Override
+        public ChatResponse call(Prompt prompt) {
+            capturedPrompts.add(prompt);
+            callCount++;
+            String text = texts.get(Math.min(index, texts.size() - 1));
+            index++;
+            return response(text, true);
+        }
+
+        @Override
+        public Flux<ChatResponse> stream(Prompt prompt) {
+            capturedPrompts.add(prompt);
+            return Flux.just(response(texts.get(0), true));
+        }
+
+        int callCount() {
+            return callCount;
         }
     }
 }

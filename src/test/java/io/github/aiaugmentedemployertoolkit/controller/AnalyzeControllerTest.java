@@ -9,6 +9,8 @@ import io.github.aiaugmentedemployertoolkit.service.ConversationMemory;
 import io.github.aiaugmentedemployertoolkit.service.KnowledgeBaseService;
 import io.github.aiaugmentedemployertoolkit.service.LlmUsageMetrics;
 import io.github.aiaugmentedemployertoolkit.service.RateLimitExceededException;
+import io.github.aiaugmentedemployertoolkit.service.security.SessionTokenService;
+import io.github.aiaugmentedemployertoolkit.service.trace.AnalysisTraceStore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -45,7 +47,8 @@ class AnalyzeControllerTest {
     @BeforeEach
     void setUp() {
         mockMvc = MockMvcBuilders
-                .standaloneSetup(new AnalyzeController(analyzeService, analysisEvaluator, knowledgeBase, metrics, conversationMemory))
+                .standaloneSetup(new AnalyzeController(analyzeService, analysisEvaluator, knowledgeBase, metrics,
+                        conversationMemory, new AnalysisTraceStore(200), new SessionTokenService("test-secret")))
                 .build();
     }
 
@@ -58,6 +61,7 @@ class AnalyzeControllerTest {
                         .content("{\"jobDescription\":\"负责每日订单录入\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.automationRatio").value(0.6))
+                .andExpect(jsonPath("$.status").value("OK"))
                 .andExpect(jsonPath("$.summary").value("摘要"))
                 .andExpect(jsonPath("$.taskBreakdown.automatable[0]").value("订单录入"))
                 .andExpect(jsonPath("$.ratioDisclaimer").value("这是任务占比，不是裁员比例"));

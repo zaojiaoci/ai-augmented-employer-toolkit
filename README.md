@@ -5,6 +5,7 @@
 用 AI 分析"企业引入 AI 后对现有岗位的影响"，目标是帮企业找到一条 **不裁员、转岗培训、人机协作** 的落地路径。
 
 > 想了解设计动机与工程取舍（而不仅是功能列表），见 [ARCHITECTURE.md](./ARCHITECTURE.md)；
+> 想按代码学习整体架构与每个类的职责，见 [CODE-MAP.md](./CODE-MAP.md)；
 > 项目的定位与边界见 [POSITIONING.md](./POSITIONING.md)。
 
 ## 为什么做这个

@@ -10,6 +10,10 @@ import io.github.aiaugmentedemployertoolkit.service.ConversationMemory;
 import io.github.aiaugmentedemployertoolkit.service.KnowledgeBaseService;
 import io.github.aiaugmentedemployertoolkit.service.LlmUsageMetrics;
 import io.github.aiaugmentedemployertoolkit.service.RateLimitExceededException;
+import io.github.aiaugmentedemployertoolkit.service.security.SessionTokenService;
+import io.github.aiaugmentedemployertoolkit.service.trace.AnalysisTrace;
+import io.github.aiaugmentedemployertoolkit.service.trace.AnalysisTraceStore;
+import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -37,17 +41,23 @@ public class AnalyzeController {
     private final KnowledgeBaseService knowledgeBase;
     private final LlmUsageMetrics metrics;
     private final ConversationMemory conversationMemory;
+    private final AnalysisTraceStore traceStore;
+    private final SessionTokenService sessionTokenService;
 
     public AnalyzeController(AnalyzeService analyzeService,
                              AnalysisEvaluator analysisEvaluator,
                              KnowledgeBaseService knowledgeBase,
                              LlmUsageMetrics metrics,
-                             ConversationMemory conversationMemory) {
+                             ConversationMemory conversationMemory,
+                             AnalysisTraceStore traceStore,
+                             SessionTokenService sessionTokenService) {
         this.analyzeService = analyzeService;
         this.analysisEvaluator = analysisEvaluator;
         this.knowledgeBase = knowledgeBase;
         this.metrics = metrics;
         this.conversationMemory = conversationMemory;
+        this.traceStore = traceStore;
+        this.sessionTokenService = sessionTokenService;
     }
 
     /**
@@ -107,8 +117,11 @@ public class AnalyzeController {
     @PostMapping(value = "/analyze/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public Flux<String> analyzeStream(
             @RequestBody AnalyzeRequest request,
-            @RequestParam(value = "sessionId", required = false) String sessionId) {
+            @RequestParam(value = "sessionId", required = false) String sessionId,
+            HttpServletResponse response) {
         String sid = sessionId != null && !sessionId.isBlank() ? sessionId : UUID.randomUUID().toString();
+        // 会话凭证随响应头下发，前端读取历史消息时带回；管理员 token 永远不下发到前端
+        response.setHeader(SessionTokenService.HEADER, sessionTokenService.issue(sid));
         return analyzeService.analyzeStream(sid, jobDescriptionOf(request));
     }
 
@@ -118,6 +131,27 @@ public class AnalyzeController {
     @GetMapping("/usage")
     public LlmUsageMetrics.Snapshot usage() {
         return metrics.snapshot();
+    }
+
+    /**
+     * 按 requestId 回查一次请求的链路记录：
+     * 第几次尝试、每次的 token 消耗、校验原因、修复结果与最终状态。
+     * <p>
+     * requestId 与响应头 {@code X-Request-Id} 一致。
+     */
+    @GetMapping("/trace/{requestId}")
+    public ResponseEntity<AnalysisTrace> trace(@PathVariable String requestId) {
+        return traceStore.find(requestId)
+                .map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    /**
+     * 最近若干条请求链路，新的在前，便于快速排查。
+     */
+    @GetMapping("/traces")
+    public List<AnalysisTrace> recentTraces(@RequestParam(value = "limit", defaultValue = "20") int limit) {
+        return traceStore.recent(limit);
     }
 
     /**

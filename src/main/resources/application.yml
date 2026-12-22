@@ -66,7 +66,19 @@ app:
     timeout-seconds: ${APP_ANALYSIS_TIMEOUT_SECONDS:120}
     stream-timeout-seconds: ${APP_ANALYSIS_STREAM_TIMEOUT_SECONDS:180}
     max-retries: ${APP_ANALYSIS_MAX_RETRIES:2}
+    # 校验失败后的修复重跑次数；0 表示关闭修复环路，直接返回证据不足
+    max-repairs: ${APP_ANALYSIS_MAX_REPAIRS:1}
     max-input-length: ${APP_ANALYSIS_MAX_INPUT_LENGTH:2000}
+  # 访问控制：
+  # admin-token 为空时，/api/usage、/api/trace、/api/evaluate 仅允许本机访问；
+  # 公网部署必须设置 APP_SECURITY_ADMIN_TOKEN。
+  # session-secret 为空时生成进程级随机密钥，重启后旧会话凭证失效。
+  security:
+    admin-token: ${APP_SECURITY_ADMIN_TOKEN:}
+    session-secret: ${APP_SECURITY_SESSION_SECRET:}
+  # 请求级链路追踪：每个请求一条 JSON 日志 + 最近 N 条内存记录（供 /api/trace 回查）
+  trace:
+    max-records: ${APP_TRACE_MAX_RECORDS:200}
   # 限流：令牌桶
   rate-limit:
     capacity: ${APP_RATE_LIMIT_CAPACITY:20}
