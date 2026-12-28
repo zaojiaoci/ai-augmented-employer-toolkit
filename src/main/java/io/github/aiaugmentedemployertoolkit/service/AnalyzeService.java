@@ -1,6 +1,7 @@
 package io.github.aiaugmentedemployertoolkit.service;
 
 import io.github.aiaugmentedemployertoolkit.config.SystemPrompt;
+import io.github.aiaugmentedemployertoolkit.config.properties.AnalysisProperties;
 import io.github.aiaugmentedemployertoolkit.dto.AnalysisStatus;
 import io.github.aiaugmentedemployertoolkit.dto.AnalyzeResponse;
 import io.github.aiaugmentedemployertoolkit.service.pipeline.AnalysisContext;
@@ -27,7 +28,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -88,7 +88,8 @@ public class AnalyzeService {
                           long streamTimeoutSeconds,
                           int maxRetries) {
         this(chatClient, systemPrompt, memory, validator, rateLimiter, metrics, knowledgeBase,
-                timeoutSeconds, streamTimeoutSeconds, maxRetries, 1, new AnalysisTraceStore(200));
+                new AnalysisProperties(timeoutSeconds, streamTimeoutSeconds, maxRetries, 1, 2000),
+                new AnalysisTraceStore(200));
     }
 
     @Autowired
@@ -99,10 +100,7 @@ public class AnalyzeService {
                           TokenBucketRateLimiter rateLimiter,
                           LlmUsageMetrics metrics,
                           KnowledgeBaseService knowledgeBase,
-                          @Value("${app.analysis.timeout-seconds:120}") long timeoutSeconds,
-                          @Value("${app.analysis.stream-timeout-seconds:180}") long streamTimeoutSeconds,
-                          @Value("${app.analysis.max-retries:2}") int maxRetries,
-                          @Value("${app.analysis.max-repairs:1}") int maxRepairs,
+                          AnalysisProperties analysis,
                           AnalysisTraceStore traceStore) {
         this.chatClient = chatClient;
         this.metrics = metrics;
@@ -122,10 +120,10 @@ public class AnalyzeService {
                 .after(new VerifyStage(new AnalysisVerifier()))
                 .after(new OutputGuardStage(outputGuard, parser))
                 .build();
-        this.timeoutSeconds = Math.max(1, timeoutSeconds);
-        this.streamTimeoutSeconds = Math.max(1, streamTimeoutSeconds);
-        this.maxRetries = Math.max(0, maxRetries);
-        this.maxRepairs = Math.max(0, maxRepairs);
+        this.timeoutSeconds = analysis.timeoutSeconds();
+        this.streamTimeoutSeconds = analysis.streamTimeoutSeconds();
+        this.maxRetries = analysis.maxRetries();
+        this.maxRepairs = analysis.maxRepairs();
 
         log.info("分析管线已装配：before={} after={} maxRepairs={}",
                 pipeline.beforeStageNames(), pipeline.afterStageNames(), this.maxRepairs);

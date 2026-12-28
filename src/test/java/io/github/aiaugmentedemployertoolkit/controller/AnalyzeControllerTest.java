@@ -1,6 +1,8 @@
 package io.github.aiaugmentedemployertoolkit.controller;
 
 import io.github.aiaugmentedemployertoolkit.dto.AnalyzeResponse;
+import io.github.aiaugmentedemployertoolkit.dto.DataGuard;
+import io.github.aiaugmentedemployertoolkit.dto.LlmAnalysisPayload;
 import io.github.aiaugmentedemployertoolkit.dto.TaskBreakdown;
 import io.github.aiaugmentedemployertoolkit.dto.TransitionPath;
 import io.github.aiaugmentedemployertoolkit.service.AnalysisEvaluator;
@@ -62,6 +64,8 @@ class AnalyzeControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.automationRatio").value(0.6))
                 .andExpect(jsonPath("$.status").value("OK"))
+                .andExpect(jsonPath("$.dataGuard.illustrativeLeakDetected").value(true))
+                .andExpect(jsonPath("$.dataGuard.redactedFragments[0]").value("44%"))
                 .andExpect(jsonPath("$.summary").value("摘要"))
                 .andExpect(jsonPath("$.taskBreakdown.automatable[0]").value("订单录入"))
                 .andExpect(jsonPath("$.ratioDisclaimer").value("这是任务占比，不是裁员比例"));
@@ -205,13 +209,14 @@ class AnalyzeControllerTest {
     }
 
     private static AnalyzeResponse sampleResponse() {
-        return new AnalyzeResponse(
+        AnalyzeResponse response = AnalyzeResponse.from(new LlmAnalysisPayload(
                 0.6,
                 "摘要",
                 new TaskBreakdown(List.of("订单录入"), List.of("数据核对"), List.of("客户沟通")),
                 "5 项任务中 3 项可自动化",
                 "这是任务占比，不是裁员比例",
-                new TransitionPath(List.of("客户沟通"), "客户关系管理专员", "需要学习 CRM", "你不是从零开始"),
-                null);
+                new TransitionPath(List.of("客户沟通"), "客户关系管理专员", "需要学习 CRM", "你不是从零开始")));
+        response.setDataGuard(new DataGuard(true, List.of("44%"), true, List.of("被替代")));
+        return response;
     }
 }

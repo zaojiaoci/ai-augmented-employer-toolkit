@@ -1,5 +1,6 @@
 package io.github.aiaugmentedemployertoolkit.config;
 
+import io.github.aiaugmentedemployertoolkit.config.properties.SecurityProperties;
 import io.github.aiaugmentedemployertoolkit.service.security.SessionTokenService;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -7,7 +8,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpHeaders;
@@ -53,8 +54,12 @@ public class AccessControlFilter extends OncePerRequestFilter {
     private final String adminToken;
     private final SessionTokenService sessionTokens;
 
-    public AccessControlFilter(@Value("${app.security.admin-token:}") String adminToken,
-                               SessionTokenService sessionTokens) {
+    @Autowired
+    public AccessControlFilter(SecurityProperties properties, SessionTokenService sessionTokens) {
+        this(properties.adminToken(), sessionTokens);
+    }
+
+    public AccessControlFilter(String adminToken, SessionTokenService sessionTokens) {
         this.adminToken = adminToken == null ? "" : adminToken.trim();
         this.sessionTokens = sessionTokens;
     }

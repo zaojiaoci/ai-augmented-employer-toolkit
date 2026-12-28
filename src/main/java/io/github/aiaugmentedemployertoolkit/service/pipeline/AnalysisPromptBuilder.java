@@ -1,7 +1,7 @@
 package io.github.aiaugmentedemployertoolkit.service.pipeline;
 
 import io.github.aiaugmentedemployertoolkit.config.SystemPrompt;
-import io.github.aiaugmentedemployertoolkit.dto.AnalyzeResponse;
+import io.github.aiaugmentedemployertoolkit.dto.LlmAnalysisPayload;
 import io.github.aiaugmentedemployertoolkit.service.ResultSplitter;
 import org.springframework.ai.converter.BeanOutputConverter;
 
@@ -14,8 +14,8 @@ import org.springframework.ai.converter.BeanOutputConverter;
 public final class AnalysisPromptBuilder {
 
     private final String baseSystemPrompt;
-    private final BeanOutputConverter<AnalyzeResponse> outputConverter =
-            new BeanOutputConverter<>(AnalyzeResponse.class);
+    private final BeanOutputConverter<LlmAnalysisPayload> outputConverter =
+            new BeanOutputConverter<>(LlmAnalysisPayload.class);
 
     public AnalysisPromptBuilder(SystemPrompt systemPrompt) {
         this.baseSystemPrompt = systemPrompt.text();

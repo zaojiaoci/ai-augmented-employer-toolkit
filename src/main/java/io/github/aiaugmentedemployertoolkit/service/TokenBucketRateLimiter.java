@@ -1,6 +1,7 @@
 package io.github.aiaugmentedemployertoolkit.service;
 
-import org.springframework.beans.factory.annotation.Value;
+import io.github.aiaugmentedemployertoolkit.config.properties.RateLimitProperties;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.Map;
@@ -25,10 +26,12 @@ public class TokenBucketRateLimiter {
 
     private final Map<String, Bucket> buckets = new ConcurrentHashMap<>();
 
-    public TokenBucketRateLimiter(
-            @Value("${app.rate-limit.capacity:20}") int capacity,
-            @Value("${app.rate-limit.refill-per-minute:10}") double refillPerMinute,
-            @Value("${app.rate-limit.max-tracked-keys:10000}") int maxTrackedKeys) {
+    @Autowired
+    public TokenBucketRateLimiter(RateLimitProperties properties) {
+        this(properties.capacity(), properties.refillPerMinute(), properties.maxTrackedKeys());
+    }
+
+    public TokenBucketRateLimiter(int capacity, double refillPerMinute, int maxTrackedKeys) {
         this.capacity = Math.max(1, capacity);
         this.refillPerMinute = Math.max(0.1, refillPerMinute);
         this.maxTrackedKeys = Math.max(1, maxTrackedKeys);

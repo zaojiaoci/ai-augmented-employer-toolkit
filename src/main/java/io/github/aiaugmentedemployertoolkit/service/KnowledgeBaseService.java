@@ -7,8 +7,8 @@ import org.springframework.ai.document.Document;
 import org.springframework.ai.reader.tika.TikaDocumentReader;
 import org.springframework.ai.transformer.splitter.TextSplitter;
 import org.springframework.ai.vectorstore.VectorStore;
+import io.github.aiaugmentedemployertoolkit.config.properties.RagProperties;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.core.io.Resource;
@@ -70,9 +70,8 @@ public class KnowledgeBaseService implements ApplicationRunner {
     private final TextSplitter splitter;
 
     @Autowired
-    public KnowledgeBaseService(VectorStore vectorStore,
-                                @Value("${app.rag.chunk-size:600}") int chunkSize) {
-        this(vectorStore, chunkSize, DEFAULT_MARKDOWN_PATTERN, DEFAULT_PDF_PATTERN);
+    public KnowledgeBaseService(VectorStore vectorStore, RagProperties properties) {
+        this(vectorStore, properties.chunkSize(), DEFAULT_MARKDOWN_PATTERN, DEFAULT_PDF_PATTERN);
     }
 
     /**

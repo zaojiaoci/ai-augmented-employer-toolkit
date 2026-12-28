@@ -2,6 +2,7 @@ package io.github.aiaugmentedemployertoolkit.config;
 
 import com.alibaba.cloud.ai.advisor.RetrievalRerankAdvisor;
 import com.alibaba.cloud.ai.model.RerankModel;
+import io.github.aiaugmentedemployertoolkit.config.properties.RagProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.advisor.api.Advisor;
@@ -10,7 +11,6 @@ import org.springframework.ai.chat.prompt.PromptTemplate;
 import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 /**
@@ -53,18 +53,14 @@ public class RagAdvisorFactory {
 
     public RagAdvisorFactory(VectorStore vectorStore,
                              ObjectProvider<RerankModel> rerankModelProvider,
-                             @Value("${app.rag.rerank-enabled:false}") boolean rerankEnabled,
-                             @Value("${app.rag.top-k:5}") int topK,
-                             @Value("${app.rag.similarity-threshold:0.6}") double similarityThreshold,
-                             @Value("${app.rag.rerank-top-k:20}") int rerankTopK,
-                             @Value("${app.rag.rerank-min-score:0.3}") double rerankMinScore) {
+                             RagProperties properties) {
         this.vectorStore = vectorStore;
         this.rerankModelProvider = rerankModelProvider;
-        this.rerankEnabled = rerankEnabled;
-        this.topK = topK;
-        this.similarityThreshold = similarityThreshold;
-        this.rerankTopK = rerankTopK;
-        this.rerankMinScore = rerankMinScore;
+        this.rerankEnabled = properties.rerankEnabled();
+        this.topK = properties.topK();
+        this.similarityThreshold = properties.similarityThreshold();
+        this.rerankTopK = properties.rerankTopK();
+        this.rerankMinScore = properties.rerankMinScore();
     }
 
     public Advisor create() {

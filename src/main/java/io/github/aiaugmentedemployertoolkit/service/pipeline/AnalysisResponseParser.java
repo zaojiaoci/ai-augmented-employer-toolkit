@@ -1,8 +1,8 @@
 package io.github.aiaugmentedemployertoolkit.service.pipeline;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.github.aiaugmentedemployertoolkit.dto.AnalysisStatus;
 import io.github.aiaugmentedemployertoolkit.dto.AnalyzeResponse;
+import io.github.aiaugmentedemployertoolkit.dto.LlmAnalysisPayload;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.converter.BeanOutputConverter;
@@ -23,8 +23,8 @@ public final class AnalysisResponseParser {
             "该比率指「可自动化任务」占全部任务的比重，不等于人员缩减比例；可增强任务才是人机协作的主要机会。";
 
     private final ObjectMapper objectMapper = new ObjectMapper();
-    private final BeanOutputConverter<AnalyzeResponse> outputConverter =
-            new BeanOutputConverter<>(AnalyzeResponse.class);
+    private final BeanOutputConverter<LlmAnalysisPayload> outputConverter =
+            new BeanOutputConverter<>(LlmAnalysisPayload.class);
 
     /**
      * 解析模型返回文本。
@@ -43,17 +43,16 @@ public final class AnalysisResponseParser {
                 log.warn("模型输出不是 JSON 对象，无法解析结构化结果");
                 return null;
             }
-            AnalyzeResponse response = outputConverter.convert(json);
-            if (response == null) {
+            LlmAnalysisPayload payload = outputConverter.convert(json);
+            if (payload == null) {
                 log.warn("结构化结果为空");
                 return null;
             }
-            if (response.getRatioDisclaimer() == null || response.getRatioDisclaimer().isBlank()) {
+            if (payload.getRatioDisclaimer() == null || payload.getRatioDisclaimer().isBlank()) {
                 // 安全说明是固定文案，不属于分析数据，可以补齐
-                response.setRatioDisclaimer(DEFAULT_DISCLAIMER);
+                payload.setRatioDisclaimer(DEFAULT_DISCLAIMER);
             }
-            response.setStatus(AnalysisStatus.OK);
-            return response;
+            return AnalyzeResponse.from(payload);
         } catch (Exception e) {
             log.warn("解析 LLM 返回 JSON 失败: {}", e.getMessage());
             return null;

@@ -108,6 +108,7 @@ Stage 之间不互相调用，只读写 `AnalysisContext`；模型调用固定�
 | `RagAdvisorFactory` | 决定检索策略 | 默认 `QuestionAnswerAdvisor`；开启 rerank 且有 `RerankModel` 时升级为 `RetrievalRerankAdvisor`，缺失则降级 |
 | `SystemPrompt` | 提示词文本值对象 | 从 `classpath:prompts/analyze-prompt.txt` 加载 |
 | `VectorStoreConfig` | 向量库选择 | 默认内存 `SimpleVectorStore`；配置 pgvector 后由自动配置接管 |
+| `config/properties/*Properties` | 类型化配置 | `@ConfigurationProperties` record，集中 `app.analysis` / `app.rag` / `app.memory` / `app.rate-limit` / `app.security` / `app.trace` / `app.evaluation`，默认值与边界在 record 内收口 |
 | `RequestIdFilter` | 请求 ID 入口 | 透传 `X-Request-Id` 或生成 UUID，写 MDC + 响应头，限制字符集防日志注入 |
 | `AccessControlFilter` | 接口访问控制 | 运维接口校验管理员 token；会话接口校验 HMAC 凭证；未配置 token 时仅允许 loopback |
 
@@ -122,7 +123,8 @@ Stage 之间不互相调用，只读写 `AnalysisContext`；模型调用固定�
 | 类 | 作用 |
 |---|---|
 | `AnalyzeRequest` | 分析请求体，核心字段 `jobDescription`。 |
-| `AnalyzeResponse` | 输出契约：`automationRatio`、`summary`、`taskBreakdown`、`ratioBasis`、`ratioDisclaimer`、`transitionPath`、`dataGuard`、`status`。 |
+| `LlmAnalysisPayload` | 模型输出载荷：只含模型应产出的六个字段，供 `BeanOutputConverter` 生成 schema，不混入服务端字段。 |
+| `AnalyzeResponse` | 对外响应契约：模型字段 + 服务端注入的 `dataGuard`、`status`；由 `AnalyzeResponse.from(payload)` 装配。 |
 | `TaskBreakdown` | 三类任务清单：`automatable` / `augmentable` / `humanOnly`。 |
 | `TransitionPath` | 转岗路径：可迁移技能、建议岗位、能力缺口、鼓励语。 |
 | `DataGuard` | 护栏结果：示意数据泄露、立场失当及命中的短语。 |
@@ -217,13 +219,15 @@ knowledge/*.md
   → ChatClient
   → (正文, JSON)
   → ResultSplitter → SSE 正文
-  → AnalysisResponseParser → AnalyzeResponse
+  → AnalysisResponseParser → LlmAnalysisPayload → AnalyzeResponse
   → AnalysisVerifier → 通过 / 修复 / 证据不足
   → OutputGuard → DataGuard
   → AnalysisTraceStore
 ```
 
 ## 6. 配置矩阵
+
+默认值与合法边界统一收口在 `config/properties` 的 record 中（含 `@DefaultValue` 与紧凑构造器校验），`application.yml` 只负责环境变量映射。
 
 | 配置 | 环境变量 | 默认值 | 说明 |
 |---|---|---|---|

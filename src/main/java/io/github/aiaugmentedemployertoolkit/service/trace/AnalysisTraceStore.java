@@ -3,7 +3,8 @@ package io.github.aiaugmentedemployertoolkit.service.trace;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
+import io.github.aiaugmentedemployertoolkit.config.properties.TraceProperties;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -33,7 +34,12 @@ public class AnalysisTraceStore {
     private final Map<String, AnalysisTrace> byId = new ConcurrentHashMap<>();
     private final Deque<String> order = new ConcurrentLinkedDeque<>();
 
-    public AnalysisTraceStore(@Value("${app.trace.max-records:200}") int maxRecords) {
+    @Autowired
+    public AnalysisTraceStore(TraceProperties properties) {
+        this(properties.maxRecords());
+    }
+
+    public AnalysisTraceStore(int maxRecords) {
         this.maxRecords = Math.max(1, maxRecords);
     }
 

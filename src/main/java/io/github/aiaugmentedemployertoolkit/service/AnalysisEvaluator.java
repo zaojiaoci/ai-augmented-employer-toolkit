@@ -10,7 +10,8 @@ import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.evaluation.EvaluationRequest;
 import org.springframework.ai.evaluation.EvaluationResponse;
-import org.springframework.beans.factory.annotation.Value;
+import io.github.aiaugmentedemployertoolkit.config.properties.EvaluationProperties;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -44,8 +45,12 @@ public class AnalysisEvaluator {
     private final boolean enabled;
     private final TransitionQualityJudge transitionJudge;
 
-    public AnalysisEvaluator(ChatModel chatModel,
-                             @Value("${app.evaluation.enabled:false}") boolean enabled) {
+    @Autowired
+    public AnalysisEvaluator(ChatModel chatModel, EvaluationProperties properties) {
+        this(chatModel, properties.enabled());
+    }
+
+    public AnalysisEvaluator(ChatModel chatModel, boolean enabled) {
         this.chatModel = chatModel;
         this.enabled = enabled;
         this.transitionJudge = new TransitionQualityJudge(chatModel);

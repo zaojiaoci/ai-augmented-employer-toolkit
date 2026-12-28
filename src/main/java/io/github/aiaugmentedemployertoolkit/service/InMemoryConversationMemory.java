@@ -5,8 +5,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.UserMessage;
+import io.github.aiaugmentedemployertoolkit.config.properties.MemoryProperties;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -42,11 +42,10 @@ public class InMemoryConversationMemory implements ConversationMemory {
     private final int maxSessions;
 
     @Autowired
-    public InMemoryConversationMemory(
-            @Value("${app.memory.max-messages:16}") int maxMessages,
-            @Value("${app.memory.ttl-minutes:60}") long ttlMinutes,
-            @Value("${app.memory.max-sessions:5000}") int maxSessions) {
-        this(maxMessages, Duration.ofMinutes(Math.max(1, ttlMinutes)), maxSessions);
+    public InMemoryConversationMemory(MemoryProperties properties) {
+        this(properties.maxMessages(),
+                Duration.ofMinutes(properties.ttlMinutes()),
+                properties.maxSessions());
     }
 
     /**

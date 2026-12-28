@@ -1,8 +1,9 @@
 package io.github.aiaugmentedemployertoolkit.service.security;
 
+import io.github.aiaugmentedemployertoolkit.config.properties.SecurityProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import javax.crypto.Mac;
@@ -32,7 +33,12 @@ public class SessionTokenService {
 
     private final byte[] secret;
 
-    public SessionTokenService(@Value("${app.security.session-secret:}") String configuredSecret) {
+    @Autowired
+    public SessionTokenService(SecurityProperties properties) {
+        this(properties.sessionSecret());
+    }
+
+    public SessionTokenService(String configuredSecret) {
         if (configuredSecret != null && !configuredSecret.isBlank()) {
             this.secret = configuredSecret.getBytes(StandardCharsets.UTF_8);
         } else {

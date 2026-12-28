@@ -2,6 +2,7 @@ package io.github.aiaugmentedemployertoolkit.config;
 
 import com.alibaba.cloud.ai.advisor.RetrievalRerankAdvisor;
 import com.alibaba.cloud.ai.model.RerankModel;
+import io.github.aiaugmentedemployertoolkit.config.properties.RagProperties;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.client.advisor.vectorstore.QuestionAnswerAdvisor;
 import org.springframework.ai.vectorstore.VectorStore;
@@ -23,7 +24,7 @@ class RagAdvisorFactoryTest {
     @Test
     void usesPlainRetrievalByDefault() {
         RagAdvisorFactory factory = new RagAdvisorFactory(vectorStore, providerOf(null),
-                false, 5, 0.6, 20, 0.3);
+                new RagProperties(false, 5, 0.6, 20, 0.3, 600));
 
         assertInstanceOf(QuestionAnswerAdvisor.class, factory.create());
     }
@@ -31,7 +32,7 @@ class RagAdvisorFactoryTest {
     @Test
     void upgradesToRerankWhenEnabledAndModelPresent() {
         RagAdvisorFactory factory = new RagAdvisorFactory(vectorStore, providerOf(mock(RerankModel.class)),
-                true, 5, 0.6, 20, 0.3);
+                new RagProperties(true, 5, 0.6, 20, 0.3, 600));
 
         assertInstanceOf(RetrievalRerankAdvisor.class, factory.create());
     }
@@ -39,7 +40,7 @@ class RagAdvisorFactoryTest {
     @Test
     void fallsBackWhenRerankEnabledButModelMissing() {
         RagAdvisorFactory factory = new RagAdvisorFactory(vectorStore, providerOf(null),
-                true, 5, 0.6, 20, 0.3);
+                new RagProperties(true, 5, 0.6, 20, 0.3, 600));
 
         assertInstanceOf(QuestionAnswerAdvisor.class, factory.create(),
                 "开启开关但容器里没有 RerankModel 时不应启动失败");

@@ -2,7 +2,8 @@ package io.github.aiaugmentedemployertoolkit.service;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
+import io.github.aiaugmentedemployertoolkit.config.properties.AnalysisProperties;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -45,7 +46,12 @@ public class InputValidator {
 
     private final int maxInputLength;
 
-    public InputValidator(@Value("${app.analysis.max-input-length:2000}") int maxInputLength) {
+    @Autowired
+    public InputValidator(AnalysisProperties properties) {
+        this(properties.maxInputLength());
+    }
+
+    public InputValidator(int maxInputLength) {
         this.maxInputLength = Math.max(1, maxInputLength);
     }
 

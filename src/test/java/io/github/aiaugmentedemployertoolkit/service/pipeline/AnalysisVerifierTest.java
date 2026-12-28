@@ -1,6 +1,7 @@
 package io.github.aiaugmentedemployertoolkit.service.pipeline;
 
 import io.github.aiaugmentedemployertoolkit.dto.AnalyzeResponse;
+import io.github.aiaugmentedemployertoolkit.dto.LlmAnalysisPayload;
 import io.github.aiaugmentedemployertoolkit.dto.TaskBreakdown;
 import io.github.aiaugmentedemployertoolkit.dto.TransitionPath;
 import org.junit.jupiter.api.Test;
@@ -67,13 +68,12 @@ class AnalysisVerifierTest {
     }
 
     private static AnalyzeResponse valid() {
-        return new AnalyzeResponse(
+        return AnalyzeResponse.from(new LlmAnalysisPayload(
                 0.5,
                 "摘要",
                 new TaskBreakdown(List.of("订单录入"), List.of("数据核对"), List.of("客户沟通")),
                 "3 项任务中 1 项可自动化",
                 "这是任务占比，不是裁员比例",
-                new TransitionPath(List.of("客户沟通"), "客户关系管理专员", "学习 CRM 系统", "不是从零开始"),
-                null);
+                new TransitionPath(List.of("客户沟通"), "客户关系管理专员", "学习 CRM 系统", "不是从零开始")));
     }
 }
