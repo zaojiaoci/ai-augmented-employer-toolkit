@@ -108,7 +108,7 @@ class AnalyzeServiceTest {
         AnalyzeService service = serviceWith(RESULT_JSON, List.of(),
                 new InputValidator(20),
                 new TokenBucketRateLimiter(100, 100, 100),
-                new InMemoryConversationMemory(16, Duration.ofMinutes(60), 100),
+                new SpringAiConversationMemory(16, Duration.ofMinutes(60), 100),
                 new LlmUsageMetrics());
 
         assertThrows(IllegalArgumentException.class, () -> service.analyze("岗".repeat(21)));
@@ -119,7 +119,7 @@ class AnalyzeServiceTest {
         TokenBucketRateLimiter limiter = new TokenBucketRateLimiter(1, 0.1, 100);
         AnalyzeService service = serviceWith(RESULT_JSON, List.of(),
                 new InputValidator(2000), limiter,
-                new InMemoryConversationMemory(16, Duration.ofMinutes(60), 100),
+                new SpringAiConversationMemory(16, Duration.ofMinutes(60), 100),
                 new LlmUsageMetrics());
 
         assertNotNull(service.analyze("第一次"));
@@ -132,7 +132,7 @@ class AnalyzeServiceTest {
         AnalyzeService service = serviceWith(RESULT_JSON, List.of(),
                 new InputValidator(2000),
                 new TokenBucketRateLimiter(100, 100, 100),
-                new InMemoryConversationMemory(16, Duration.ofMinutes(60), 100),
+                new SpringAiConversationMemory(16, Duration.ofMinutes(60), 100),
                 metrics);
 
         service.analyze("订单录入");
@@ -177,7 +177,7 @@ class AnalyzeServiceTest {
 
     @Test
     void streamStoresOnlyNaturalLanguageInMemory() {
-        InMemoryConversationMemory memory = new InMemoryConversationMemory(16, Duration.ofMinutes(60), 100);
+        SpringAiConversationMemory memory = new SpringAiConversationMemory(16, Duration.ofMinutes(60), 100);
         AnalyzeService service = serviceWith("", List.of("分析正文。", ResultSplitter.PRIMARY_MARKER, RESULT_JSON),
                 new InputValidator(2000),
                 new TokenBucketRateLimiter(100, 100, 100),
@@ -245,7 +245,7 @@ class AnalyzeServiceTest {
         AnalyzeService service = serviceWith("", List.of("正文"),
                 new InputValidator(2000),
                 new TokenBucketRateLimiter(1, 0.1, 100),
-                new InMemoryConversationMemory(16, Duration.ofMinutes(60), 100),
+                new SpringAiConversationMemory(16, Duration.ofMinutes(60), 100),
                 new LlmUsageMetrics(),
                 mock(KnowledgeBaseService.class));
 
@@ -260,7 +260,7 @@ class AnalyzeServiceTest {
         AnalyzeService service = serviceWith("", List.of("正文。", ResultSplitter.PRIMARY_MARKER, RESULT_JSON),
                 new InputValidator(2000),
                 new TokenBucketRateLimiter(100, 100, 100),
-                new InMemoryConversationMemory(16, Duration.ofMinutes(60), 100),
+                new SpringAiConversationMemory(16, Duration.ofMinutes(60), 100),
                 metrics,
                 mock(KnowledgeBaseService.class));
 
@@ -369,7 +369,7 @@ class AnalyzeServiceTest {
         return serviceWith(syncText, streamTokens,
                 new InputValidator(2000),
                 new TokenBucketRateLimiter(100, 100, 100),
-                new InMemoryConversationMemory(16, Duration.ofMinutes(60), 100),
+                new SpringAiConversationMemory(16, Duration.ofMinutes(60), 100),
                 new LlmUsageMetrics(),
                 mock(KnowledgeBaseService.class));
     }
@@ -412,7 +412,7 @@ class AnalyzeServiceTest {
     private AnalyzeService serviceWithModel(ChatModel model) {
         return new AnalyzeService(ChatClient.builder(model).build(),
                 new SystemPrompt(BASE_PROMPT),
-                new InMemoryConversationMemory(16, Duration.ofMinutes(60), 100),
+                new SpringAiConversationMemory(16, Duration.ofMinutes(60), 100),
                 new InputValidator(2000),
                 new TokenBucketRateLimiter(100, 100, 100),
                 new LlmUsageMetrics(),
@@ -444,7 +444,7 @@ class AnalyzeServiceTest {
         AnalyzeService service = serviceWith(leakedJson, List.of(),
                 new InputValidator(2000),
                 new TokenBucketRateLimiter(100, 100, 100),
-                new InMemoryConversationMemory(16, Duration.ofMinutes(60), 100),
+                new SpringAiConversationMemory(16, Duration.ofMinutes(60), 100),
                 new LlmUsageMetrics(),
                 kb);
 
@@ -475,7 +475,7 @@ class AnalyzeServiceTest {
         AnalyzeService service = serviceWith(framingJson, List.of(),
                 new InputValidator(2000),
                 new TokenBucketRateLimiter(100, 100, 100),
-                new InMemoryConversationMemory(16, Duration.ofMinutes(60), 100),
+                new SpringAiConversationMemory(16, Duration.ofMinutes(60), 100),
                 new LlmUsageMetrics(),
                 kb);
 

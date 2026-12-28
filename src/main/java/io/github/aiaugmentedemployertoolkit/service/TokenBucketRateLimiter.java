@@ -14,7 +14,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * 用最小实现覆盖 demo 场景：全局维度的突发容量 + 匀速补充。
  */
 @Component
-public class TokenBucketRateLimiter {
+public class TokenBucketRateLimiter implements RateLimiter {
 
     private final int capacity;
 

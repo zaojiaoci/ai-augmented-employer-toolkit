@@ -1,7 +1,9 @@
 package io.github.aiaugmentedemployertoolkit.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.aiaugmentedemployertoolkit.config.SystemPrompt;
 import io.github.aiaugmentedemployertoolkit.config.properties.AnalysisProperties;
+import io.github.aiaugmentedemployertoolkit.config.properties.RateLimitProperties;
 import io.github.aiaugmentedemployertoolkit.dto.AnalysisStatus;
 import io.github.aiaugmentedemployertoolkit.dto.AnalyzeResponse;
 import io.github.aiaugmentedemployertoolkit.service.error.AnalysisErrorCode;
@@ -32,6 +34,7 @@ import io.github.aiaugmentedemployertoolkit.service.trace.RetrievalTraceRecorder
 import io.github.aiaugmentedemployertoolkit.service.trace.TraceStatus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -98,7 +101,8 @@ public class AnalyzeService {
                           int maxRetries) {
         this(chatClient, systemPrompt, memory, validator, rateLimiter, metrics, knowledgeBase,
                 new AnalysisProperties(timeoutSeconds, streamTimeoutSeconds, maxRetries, 1, 2000),
-                new AnalysisTraceStore(200));
+                new RateLimitProperties(20, 10, 10000, 2_000_000),
+                new AnalysisTraceStore(200), new ObjectMapper());
     }
 
     @Autowired
@@ -110,17 +114,19 @@ public class AnalyzeService {
                           LlmUsageMetrics metrics,
                           KnowledgeBaseService knowledgeBase,
                           AnalysisProperties analysis,
-                          AnalysisTraceStore traceStore) {
+                          RateLimitProperties rateLimit,
+                          AnalysisTraceStore traceStore,
+                          ObjectMapper objectMapper) {
         this.chatClient = chatClient;
         this.metrics = metrics;
         this.traceStore = traceStore;
         this.promptBuilder = new AnalysisPromptBuilder(systemPrompt);
         this.repairPolicy = new RepairPolicy(analysis.maxRepairs(), promptBuilder);
-        this.parser = new AnalysisResponseParser();
+        this.parser = new AnalysisResponseParser(objectMapper);
         this.outputGuard = new OutputGuard(knowledgeBase, new StanceGuard());
         this.pipeline = AnalysisPipeline.builder()
                 .before(new InputValidationStage(validator))
-                .before(new RateLimitStage(rateLimiter))
+                .before(new RateLimitStage(rateLimiter, metrics, rateLimit.dailyTokenBudget()))
                 .before(new SessionHistoryStage(memory))
                 .before(new PromptAssemblyStage(promptBuilder, validator))
                 .after(new UsageMetricsStage(metrics))
@@ -144,6 +150,7 @@ public class AnalyzeService {
     public AnalyzeResponse analyze(String jobDescription) {
         AnalysisContext context = new AnalysisContext(
                 AnalysisContext.Mode.SYNC, null, jobDescription, RequestIds.current());
+        context.setClientKey(ClientKeyResolver.current());
         try {
             pipeline.runBefore(context);
         } catch (RuntimeException e) {
@@ -178,6 +185,7 @@ public class AnalyzeService {
     public Flux<String> analyzeStream(String sessionId, String userText) {
         AnalysisContext context = new AnalysisContext(
                 AnalysisContext.Mode.STREAM, sessionId, userText, RequestIds.current());
+        context.setClientKey(ClientKeyResolver.current());
         try {
             pipeline.runBefore(context);
         } catch (RuntimeException e) {
@@ -228,6 +236,7 @@ public class AnalyzeService {
         });
 
         return body.concatWith(tail)
+                .doOnSubscribe(subscription -> MDC.put(RequestIds.MDC_KEY, context.getRequestId()))
                 .onErrorResume(error -> {
                     AnalysisException classified = ErrorClassifier.classify(error);
                     metrics.recordError(context.label());
@@ -249,6 +258,7 @@ public class AnalyzeService {
                         error = context.getTraceError();
                     }
                     traceStore.record(context.finishTrace(status, error));
+                    MDC.remove(RequestIds.MDC_KEY);
                 });
     }
 

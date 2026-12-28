@@ -10,11 +10,11 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-class InMemoryConversationMemoryTest {
+class SpringAiConversationMemoryTest {
 
     @Test
     void storesHistoryAsUserAssistantPairs() {
-        InMemoryConversationMemory memory = new InMemoryConversationMemory(16, Duration.ofMinutes(60), 100);
+        SpringAiConversationMemory memory = new SpringAiConversationMemory(16, Duration.ofMinutes(60), 100);
         memory.append("s1", "岗位描述", "分析结论");
 
         List<Message> history = memory.history("s1");
@@ -27,13 +27,13 @@ class InMemoryConversationMemoryTest {
 
     @Test
     void historyOfUnknownSessionIsEmpty() {
-        InMemoryConversationMemory memory = new InMemoryConversationMemory(16, Duration.ofMinutes(60), 100);
+        SpringAiConversationMemory memory = new SpringAiConversationMemory(16, Duration.ofMinutes(60), 100);
         assertTrue(memory.history("unknown").isEmpty());
     }
 
     @Test
     void trimsByWholeTurnSoHistoryStartsWithUserMessage() {
-        InMemoryConversationMemory memory = new InMemoryConversationMemory(4, Duration.ofMinutes(60), 100);
+        SpringAiConversationMemory memory = new SpringAiConversationMemory(4, Duration.ofMinutes(60), 100);
 
         memory.append("s1", "问1", "答1");
         memory.append("s1", "问2", "答2");
@@ -49,7 +49,7 @@ class InMemoryConversationMemoryTest {
 
     @Test
     void evictsSessionsIdleLongerThanTtl() throws InterruptedException {
-        InMemoryConversationMemory memory = new InMemoryConversationMemory(16, Duration.ofMillis(60), 100);
+        SpringAiConversationMemory memory = new SpringAiConversationMemory(16, Duration.ofMillis(60), 100);
 
         memory.append("s1", "问", "答");
         assertEquals(1, memory.sessionCount());
@@ -63,7 +63,7 @@ class InMemoryConversationMemoryTest {
 
     @Test
     void keepsRecentSessionsDuringEviction() {
-        InMemoryConversationMemory memory = new InMemoryConversationMemory(16, Duration.ofMinutes(60), 100);
+        SpringAiConversationMemory memory = new SpringAiConversationMemory(16, Duration.ofMinutes(60), 100);
         memory.append("s1", "问", "答");
 
         assertEquals(0, memory.evictExpired());
@@ -72,7 +72,7 @@ class InMemoryConversationMemoryTest {
 
     @Test
     void enforcesMaxSessions() {
-        InMemoryConversationMemory memory = new InMemoryConversationMemory(16, Duration.ofMinutes(60), 2);
+        SpringAiConversationMemory memory = new SpringAiConversationMemory(16, Duration.ofMinutes(60), 2);
 
         memory.append("s1", "问", "答");
         memory.append("s2", "问", "答");
@@ -83,7 +83,7 @@ class InMemoryConversationMemoryTest {
 
     @Test
     void ignoresBlankSessionId() {
-        InMemoryConversationMemory memory = new InMemoryConversationMemory(16, Duration.ofMinutes(60), 100);
+        SpringAiConversationMemory memory = new SpringAiConversationMemory(16, Duration.ofMinutes(60), 100);
 
         memory.append(null, "问", "答");
         memory.append("  ", "问", "答");
@@ -93,8 +93,7 @@ class InMemoryConversationMemoryTest {
 
     @Test
     void toleratesDegenerateConfiguration() {
-        // 构造函数对非法值做下限保护，不应抛出
-        InMemoryConversationMemory memory = new InMemoryConversationMemory(0, Duration.ZERO, 0);
+        SpringAiConversationMemory memory = new SpringAiConversationMemory(0, Duration.ZERO, 0);
         memory.append("s1", "问", "答");
 
         assertEquals(1, memory.sessionCount());

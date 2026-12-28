@@ -8,6 +8,7 @@ import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.stereotype.Component;
 
+import java.time.LocalDate;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -30,6 +31,8 @@ public class LlmUsageMetrics implements MeterBinder {
     private final AtomicLong errorCount = new AtomicLong();
     private final AtomicLong promptTokens = new AtomicLong();
     private final AtomicLong completionTokens = new AtomicLong();
+    private final AtomicLong dailyTokens = new AtomicLong();
+    private volatile LocalDate tokenDay = LocalDate.now();
 
     @Override
     public void bindTo(MeterRegistry registry) {
@@ -57,8 +60,26 @@ public class LlmUsageMetrics implements MeterBinder {
         long completion = nullSafe(usage.getCompletionTokens());
         promptTokens.addAndGet(prompt);
         completionTokens.addAndGet(completion);
+        rolloverIfNeeded();
+        dailyTokens.addAndGet(prompt + completion);
         log.info("LLM 调用 [{}] 完成，prompt={} completion={} total={}",
                 label, prompt, completion, prompt + completion);
+    }
+
+    /**
+     * 当日累计 token 消耗，用于日预算限流。
+     */
+    public long dailyTokens() {
+        rolloverIfNeeded();
+        return dailyTokens.get();
+    }
+
+    private synchronized void rolloverIfNeeded() {
+        LocalDate today = LocalDate.now();
+        if (!today.equals(tokenDay)) {
+            tokenDay = today;
+            dailyTokens.set(0);
+        }
     }
 
     public void recordError(String label) {

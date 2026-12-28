@@ -83,7 +83,7 @@
 
 - **流式不再吐 JSON 源码** — 模型先输出自然语言正文，再用 `<!--RESULT-->` 标记换行输出 JSON；服务端拆分后只把正文推给前端，JSON 作为单独一个 `[[RESULT]]` 事件在流结束时下发
 - **输入校验** — 非空、长度上限、控制字符清洗；识别提示词注入特征并告警，同时用分隔符把不可信内容当作纯数据投递给模型
-- **限流** — 令牌桶，按端点独立计数，超出返回 HTTP 429
+- **限流** — 令牌桶按客户端 IP 分桶，另有全局日 token 预算；超出返回 HTTP 429
 - **超时与重试** — 同步调用带超时 + 指数退避重试；流式调用只设超时（重试会导致前端内容重复）
 - **Token 成本统计** — 记录每次调用的 prompt/completion token，暴露在 `GET /api/usage`
 - **会话记忆加固** — 抽象为 `ConversationMemory` 接口；内存实现带 TTL 过期清理、最大会话数限制，裁剪以"一轮"为单位保证 user/assistant 成对
@@ -149,7 +149,7 @@ app.evaluation.enabled=true    额外开放评估接口
 
 ### 环境要求
 
-- JDK 17+
+- JDK 25+
 - Maven 3.8+
 - DashScope API Key（[申请地址](https://dashscope.console.aliyun.com/)）
 
@@ -180,7 +180,8 @@ export AI_DASHSCOPE_API_KEY=your_key_here
 | `APP_RAG_RERANK_TOP_K` | `20` | 重排前的粗召回条数 |
 | `APP_RAG_RERANK_MIN_SCORE` | `0.3` | 重排后保留的最低分数 |
 | `APP_EVALUATION_ENABLED` | `false` | 开放回答质量评估接口 |
-| `APP_RATE_LIMIT_CAPACITY` | `20` | 令牌桶容量 |
+| `APP_RATE_LIMIT_CAPACITY` | `20` | 单客户端令牌桶容量 |
+| `APP_RATE_LIMIT_DAILY_TOKEN_BUDGET` | `2000000` | 全局日 token 预算，耗尽后统一 429 |
 | `APP_RATE_LIMIT_REFILL_PER_MINUTE` | `10` | 令牌补充速率 |
 | `APP_RATE_LIMIT_MAX_TRACKED_KEYS` | `10000` | 最大追踪 key 数 |
 
@@ -199,6 +200,20 @@ export AI_DASHSCOPE_API_KEY=your_key_here
 ```
 
 服务默认监听 `http://localhost:8089`，浏览器打开即可使用前端页面。
+
+### 前端开发
+
+前端源码在 `frontend/`，使用 Vite + 原生 ES modules，构建产物输出到 `src/main/resources/static/`。
+
+```bash
+cd frontend
+npm install
+npm run dev      # Vite 开发服务器
+npm test         # Vitest 纯函数测试
+npm run build    # 构建到 src/main/resources/static
+```
+
+修改前端后需要重新 `npm run build`，Spring Boot 才能提供最新页面。
 
 ### Docker 启动
 
@@ -481,7 +496,7 @@ POST /api/analyze/stream?sessionId=xxx
   → AnalyzeController：生成/复用 sessionId
   → AnalyzeService
       ├─ InputValidator：非空 / 长度 / 控制字符 / 注入特征 → 不可信内容包裹
-      ├─ TokenBucketRateLimiter：令牌桶限流（20 容量 / 10 每分钟补充）
+      ├─ TokenBucketRateLimiter：按客户端 IP 分桶（20 容量 / 10 每分钟补充）
       ├─ ConversationMemory.history()：取历史（按轮裁剪，保证 user/assistant 成对）
       └─ ChatClient.prompt()
            .system(base prompt [+ JSON 格式指令，仅首轮])
@@ -560,7 +575,7 @@ src/main/java/io/github/aiaugmentedemployertoolkit/
 │   ├── AnalysisEvaluator.java                    # 回答质量评估（LLM-as-a-judge）
 │   ├── ResultSplitter.java                       # 流式正文与结构化结果拆分
 │   ├── ConversationMemory.java                   # 会话记忆接口
-│   ├── InMemoryConversationMemory.java           # 内存实现（滑动窗口 + TTL + 最大会话数）
+│   ├── SpringAiConversationMemory.java           # Spring AI ChatMemory + TTL/会话数治理
 │   ├── InputValidator.java                       # 输入校验、清洗与提示词注入防护
 │   ├── TokenBucketRateLimiter.java               # 令牌桶限流
 │   ├── LlmUsageMetrics.java                      # token 用量统计
@@ -592,7 +607,7 @@ src/main/resources/
 │   ├── salary-benchmarks.md                      # 入行门槛与学习周期（不含薪资，薪资以工具为准）
 │   └── skill-mapping-guide.md                    # 技能迁移映射矩阵
 └── static/
-    └── index.html                                # 前端页面（响应式布局 + 任务拆解 + 对话气泡）
+    └── index.html                                # Vite 构建产物（源码在 frontend/）
 ```
 
 ## 前端页面
@@ -613,7 +628,7 @@ src/main/resources/
 | `AnalyzeServiceTest` | 结构化解析、三级降级、流式正文/结果分离、记忆只存正文、首轮与追问的提示词差异、限流、用量统计 |
 | `ResultSplitterTest` | 标记识别、标记跨 token、无标记退化、代码围栏兜底 |
 | `InputValidatorTest` | 空值/超长/控制字符/注入特征/不可信包裹 |
-| `InMemoryConversationMemoryTest` | 成对存储、按轮裁剪、TTL 过期、最大会话数 |
+| `SpringAiConversationMemoryTest` | 成对存储、按轮裁剪、TTL 过期、最大会话数 |
 | `TokenBucketRateLimiterTest` | 容量耗尽、按时间补充、多 key 独立 |
 | `LlmUsageMetricsTest` | token 累加、无 usage 兜底、错误计数 |
 | `SalaryToolTest` | 命中/未命中、城市等级、万元换算精度 |
@@ -667,7 +682,7 @@ Maven 的 `<optional>true</optional>` 仅阻止向下游项目传递，在当前
 
 **原因**：当一个类有多个 public 构造器且都没有 `@Autowired` 时，Spring 会回退去找默认构造器。
 
-**处理**：生产用的那个构造器加 `@Autowired`。`InMemoryConversationMemory` 和 `KnowledgeBaseService` 都有一个"生产用"和一个"测试用"构造器，必须标注前者。
+**处理**：生产用的那个构造器加 `@Autowired`。`SpringAiConversationMemory` 和 `KnowledgeBaseService` 都有一个"生产用"和一个"测试用"构造器，必须标注前者。
 
 ### A4. 里程碑版本不要凭记忆写 API
 
@@ -873,7 +888,7 @@ javac 的注解处理轮次被中止，Lombok 没能生成代码。后面的报�
 
 | # | 方向 | 现状 | 目标 | 预计投入 |
 |---|------|------|------|---------|
-| 1 | **会话记忆持久化（Redis）** | `InMemoryConversationMemory` 重启丢全部 | 新建 `RedisConversationMemory` 实现同一 `ConversationMemory` 接口，保持单实例开发仍用 InMemory | 半天 |
+| 1 | **会话记忆持久化（Redis）** | `SpringAiConversationMemory` 重启丢全部 | 替换 `ChatMemoryRepository` 为 Redis 实现，业务层无需改动 | 半天 |
 | 2 | **pgvector 切换 + 增量知识库更新** | InMemoryVectorStore，应用启动时全量加载 | 引入 `spring-ai-starter-vector-store-pgvector`，支持文件变更监听（WatchService）+ 定时增量 embed | 1-2 天 |
 | 3 | **多 Agent 协同架构** | 单 Agent（AnalyzeService）编排 | 引入 `RagAdvisorFactory` 升级版：Orchestrator（规划）、Research（检索）、Query（工具）三 Agent 分工，用 FSM 管状态流转 | 3 天+ |
 | 4 | **不同模型用于不同任务** | 所有请求走 qwen-plus | 评测用小模型（成本低）、主分析用大模型、rerank 独立配置；Spring AI 支持多 ChatModel 注册 | 1 天 |
@@ -883,7 +898,7 @@ javac 的注解处理轮次被中止，Lombok 没能生成代码。后面的报�
 | # | 方向 | 说明 |
 |---|------|------|
 | 5 | **rerank 熔断降级** | 连续 N 次超时 → 自动降级为默认检索 + 熔断 metrics + 定时探测恢复（Resilience4j CircuitBreaker） |
-| 6 | **前端重构** | 当前 1350 行单 HTML 文件，用 Vite + Preact/HTMX 拆组件 |
+| 6 | **前端组件化** | 已拆到 `frontend/`（Vite + ES modules），后续可引入组件框架 | 按页面复杂度再评估 |
 | 7 | **知识库扩展** | 覆盖更多行业/岗位类型，可信度标注更细（directional 里区分"可引用方向 vs 可引用范围"） |
 | 8 | **LLM 调用链路追踪** | 加 Micrometer Tracing + OpenTelemetry，把 Agent 内部各步骤耗时和 token 消耗串成一条 trace |
 

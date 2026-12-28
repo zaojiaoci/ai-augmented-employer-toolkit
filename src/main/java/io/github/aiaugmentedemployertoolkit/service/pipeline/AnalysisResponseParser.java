@@ -22,9 +22,17 @@ public final class AnalysisResponseParser {
     public static final String DEFAULT_DISCLAIMER =
             "该比率指「可自动化任务」占全部任务的比重，不等于人员缩减比例；可增强任务才是人机协作的主要机会。";
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper;
     private final BeanOutputConverter<LlmAnalysisPayload> outputConverter =
             new BeanOutputConverter<>(LlmAnalysisPayload.class);
+
+    public AnalysisResponseParser() {
+        this(new ObjectMapper());
+    }
+
+    public AnalysisResponseParser(ObjectMapper objectMapper) {
+        this.objectMapper = objectMapper;
+    }
 
     /**
      * 解析模型返回文本。

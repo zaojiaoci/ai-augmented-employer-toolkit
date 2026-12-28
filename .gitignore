@@ -50,6 +50,10 @@ docs/
 ### Logs ###
 *.log
 
+### Frontend ###
+frontend/node_modules/
+frontend/dist/
+
 ### Packaged application ###
 *.jar
 *.war

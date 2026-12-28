@@ -84,3 +84,5 @@ app:
     capacity: ${APP_RATE_LIMIT_CAPACITY:20}
     refill-per-minute: ${APP_RATE_LIMIT_REFILL_PER_MINUTE:10}
     max-tracked-keys: ${APP_RATE_LIMIT_MAX_TRACKED_KEYS:10000}
+    # 全局日 token 预算，耗尽后所有客户端统一返回 429
+    daily-token-budget: ${APP_RATE_LIMIT_DAILY_TOKEN_BUDGET:2000000}

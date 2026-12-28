@@ -8,13 +8,13 @@
 输入一段岗位描述，系统拆出「可自动化 / 可增强 / 必须人做」三类任务，推导自动化比例，再给出转岗路径；
 整个过程被一层确定性工程包住：输入治理、RAG、限流、输出护栏、结果校验、修复环路、请求级追踪。
 
-技术栈：Java 17、Spring Boot 4.1.1、Spring AI 2.0.0-M1、Spring AI Alibaba（DashScope）、Maven。
+技术栈：Java 25、Spring Boot 4.2.1、Spring AI 2.1.1、Spring AI Alibaba 2.1.0.1、Maven。
 
 ## 2. 分层总览
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│ 浏览器：static/index.html（单页，SSE 打字机 + 结构化卡片）      │
+│ 浏览器：frontend/ 源码 → Vite 构建到 static/index.html（SSE + 结构化卡片）
 └───────────────────────────┬──────────────────────────────────┘
                             │ HTTP
 ┌───────────────────────────▼──────────────────────────────────┐
@@ -137,10 +137,13 @@ Stage 之间不互相调用，只读写 `AnalysisContext`；模型调用固定�
 |---|---|---|
 | `AnalyzeService` | 总编排 | 只做三件事：跑管线、处理模型生成边界、执行修复环路；同时负责 trace 落库 |
 | `ConversationMemory` | 会话记忆接口 | 供管线与控制器解耦 |
-| `InMemoryConversationMemory` | 内存实现 | 滑动窗口 + TTL + 最大会话数，定时清理 |
+| `SpringAiConversationMemory` | 会话记忆 | 基于 Spring AI `MessageWindowChatMemory`；保留 TTL 与会话数上限，定时清理 |
 | `InputValidator` | 输入治理 | 长度/空白校验、提示注入特征检测、用分隔符包裹不可信输入 |
-| `TokenBucketRateLimiter` | 令牌桶限流 | 同步与流式独立 key；带 key 数量上限，防内存膨胀 |
+| `RateLimiter` | 限流接口 | 管线只依赖接口，便于从单机令牌桶替换为 Redis/网关限流 |
+| `TokenBucketRateLimiter` | 令牌桶限流 | 按客户端 IP + 模式分桶；带 key 数量上限，防内存膨胀 |
+| `ClientKeyResolver` | 客户端标识 | 优先 `X-Forwarded-For`，否则 `remoteAddr`；非 Web 场景退化为 `global` |
 | `RateLimitExceededException` | 限流异常 | 继承 `AnalysisException`，错误码 `RATE_LIMITED`，控制器统一映射为 429 |
+| `JacksonConfig` | 共享 ObjectMapper | 解析器与 trace 使用同一套序列化规则；缺失 Boot 自动配置时兜底 |
 | `ResultSplitter` | 流式分流器 | 用滑动窗口识别分隔标记，把正文与 JSON 分开，避免标记被截断 |
 | `LlmUsageMetrics` | 全局用量指标 | 调用次数、prompt/completion token、错误数 |
 | `KnowledgeBaseService` | 知识库装载 | 读取 `knowledge/*.md`，解析 front-matter 的 `credibility`，切块入向量库，并提供示意数据护栏与来源映射 |
@@ -227,7 +230,7 @@ Stage 之间不互相调用，只读写 `AnalysisContext`；模型调用固定�
 | `application.yml` | 模型、RAG、记忆、限流、修复、评测、安全、trace 配置。 |
 | `prompts/analyze-prompt.txt` | 系统提示词：角色、任务拆解规则、可信度规则、输出约束。 |
 | `knowledge/*.md` | 知识库；front-matter 的 `credibility` 决定片段是 `reported` 还是 `illustrative`。 |
-| `static/index.html` | 单页前端：SSE 解析、结果卡片、历史面板、会话凭证存储。 |
+| `frontend/` | Vite + ES modules 前端源码：SSE 解析、结果渲染、凭证存储；`npm run build` 输出到 static |
 
 ## 5. 关键数据流
 

@@ -15,7 +15,7 @@
     <description>AI-Augmented Employer Toolkit - 岗位自动化分析</description>
 
     <properties>
-        <java.version>17</java.version>
+        <java.version>25</java.version>
         <spring-ai.version>2.1.1</spring-ai.version>
         <spring-ai-alibaba.version>2.1.0.1</spring-ai-alibaba.version>
     </properties>

@@ -5,7 +5,7 @@
 # =============================================================================
 
 # ---- 构建阶段 ----
-FROM maven:3.9-eclipse-temurin-17 AS builder
+FROM maven:3.9-eclipse-temurin-25 AS builder
 WORKDIR /app
 
 # 先拷贝 pom.xml 下载依赖，利用 Docker 层缓存加速后续构建
@@ -17,7 +17,7 @@ COPY src ./src
 RUN mvn package -DskipTests -B -q
 
 # ---- 运行阶段 ----
-FROM eclipse-temurin:17-jre
+FROM eclipse-temurin:25-jre
 WORKDIR /app
 
 # 从构建阶段拷贝 jar（target 下仅有一个 jar 文件）

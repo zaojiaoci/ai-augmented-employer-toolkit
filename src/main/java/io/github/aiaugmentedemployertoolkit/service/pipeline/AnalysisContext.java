@@ -54,6 +54,9 @@ public class AnalysisContext {
     /** 校验未通过的问题列表；空表示通过 */
     private List<VerificationIssue> verificationIssues = List.of();
 
+    /** 客户端标识（IP），用于按客户端限流；非 Web 场景为 global */
+    private String clientKey = "global";
+
     /** 本次使用的系统提示词版本（内容哈希前 8 位） */
     private String promptVersion = "";
 
@@ -258,6 +261,14 @@ public class AnalysisContext {
 
     public String getPromptVersion() {
         return promptVersion;
+    }
+
+    public String getClientKey() {
+        return clientKey;
+    }
+
+    public void setClientKey(String clientKey) {
+        this.clientKey = clientKey == null || clientKey.isBlank() ? "global" : clientKey;
     }
 
     public void setPromptVersion(String promptVersion) {

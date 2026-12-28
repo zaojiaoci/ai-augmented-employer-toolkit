@@ -10,11 +10,13 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 public record RateLimitProperties(
         @DefaultValue("20") int capacity,
         @DefaultValue("10") double refillPerMinute,
-        @DefaultValue("10000") int maxTrackedKeys) {
+        @DefaultValue("10000") int maxTrackedKeys,
+        @DefaultValue("2000000") long dailyTokenBudget) {
 
     public RateLimitProperties {
         capacity = Math.max(1, capacity);
         refillPerMinute = Math.max(0.1, refillPerMinute);
         maxTrackedKeys = Math.max(1, maxTrackedKeys);
+        dailyTokenBudget = Math.max(1, dailyTokenBudget);
     }
 }

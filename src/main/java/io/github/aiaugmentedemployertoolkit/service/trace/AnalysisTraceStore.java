@@ -29,18 +29,23 @@ public class AnalysisTraceStore {
     private static final Logger log = LoggerFactory.getLogger(AnalysisTraceStore.class);
 
     private final int maxRecords;
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper;
 
     private final Map<String, AnalysisTrace> byId = new ConcurrentHashMap<>();
     private final Deque<String> order = new ConcurrentLinkedDeque<>();
 
     @Autowired
-    public AnalysisTraceStore(TraceProperties properties) {
-        this(properties.maxRecords());
+    public AnalysisTraceStore(TraceProperties properties, ObjectMapper objectMapper) {
+        this(properties.maxRecords(), objectMapper);
     }
 
     public AnalysisTraceStore(int maxRecords) {
+        this(maxRecords, new ObjectMapper());
+    }
+
+    public AnalysisTraceStore(int maxRecords, ObjectMapper objectMapper) {
         this.maxRecords = Math.max(1, maxRecords);
+        this.objectMapper = objectMapper;
     }
 
     /**
