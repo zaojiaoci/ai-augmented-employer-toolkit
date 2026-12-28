@@ -32,6 +32,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -80,7 +81,8 @@ class AnalyzeControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"jobDescription\":\"\"}"))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.message").value("岗位描述不能为空"));
+                .andExpect(jsonPath("$.code").value("VALIDATION"))
+                .andExpect(jsonPath("$.detail").value("岗位描述不能为空"));
     }
 
     @Test
@@ -92,7 +94,9 @@ class AnalyzeControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"jobDescription\":\"订单录入\"}"))
                 .andExpect(status().isTooManyRequests())
-                .andExpect(jsonPath("$.message").value("分析请求过于频繁，请稍后再试"));
+                .andExpect(header().string("Retry-After", "1"))
+                .andExpect(jsonPath("$.code").value("RATE_LIMITED"))
+                .andExpect(jsonPath("$.detail").value("分析请求过于频繁，请稍后再试"));
     }
 
     @Test
@@ -104,7 +108,8 @@ class AnalyzeControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"jobDescription\":\"订单录入\"}"))
                 .andExpect(status().isBadGateway())
-                .andExpect(jsonPath("$.message").value("AI 分析失败：连接超时"));
+                .andExpect(jsonPath("$.code").value("MODEL_ERROR"))
+                .andExpect(jsonPath("$.detail").value("AI 分析失败：连接超时"));
     }
 
     @Test

@@ -3,6 +3,7 @@ package io.github.aiaugmentedemployertoolkit.config;
 import com.alibaba.cloud.ai.advisor.RetrievalRerankAdvisor;
 import com.alibaba.cloud.ai.model.RerankModel;
 import io.github.aiaugmentedemployertoolkit.config.properties.RagProperties;
+import io.github.aiaugmentedemployertoolkit.service.rag.CredibilityContextVectorStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.advisor.api.Advisor;
@@ -54,7 +55,7 @@ public class RagAdvisorFactory {
     public RagAdvisorFactory(VectorStore vectorStore,
                              ObjectProvider<RerankModel> rerankModelProvider,
                              RagProperties properties) {
-        this.vectorStore = vectorStore;
+        this.vectorStore = new CredibilityContextVectorStore(vectorStore);
         this.rerankModelProvider = rerankModelProvider;
         this.rerankEnabled = properties.rerankEnabled();
         this.topK = properties.topK();

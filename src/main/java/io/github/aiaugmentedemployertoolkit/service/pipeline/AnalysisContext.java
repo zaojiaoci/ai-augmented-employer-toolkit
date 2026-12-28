@@ -30,6 +30,9 @@ public class AnalysisContext {
     /** 导致本次请求失败的原因，仅用于 trace，不进入响应体 */
     private String traceError;
 
+    /** 失败原因的错误码，用于 trace 分类；成功时为 null */
+    private String traceErrorCode;
+
     /** 校验清洗后的输入 */
     private String input = "";
 
@@ -48,8 +51,11 @@ public class AnalysisContext {
     /** 已执行的修复次数 */
     private int repairAttempts;
 
-    /** 校验失败原因；为 null 表示通过 */
-    private String verificationError;
+    /** 校验未通过的问题列表；空表示通过 */
+    private List<VerificationIssue> verificationIssues = List.of();
+
+    /** 本次使用的系统提示词版本（内容哈希前 8 位） */
+    private String promptVersion = "";
 
     /** 本次生成使用的模型响应（含 usage），用于用量统计 */
     private ChatResponse lastResponse;
@@ -86,6 +92,10 @@ public class AnalysisContext {
         return traceSession.requestId();
     }
 
+    public AnalysisTraceSession getTraceSession() {
+        return traceSession;
+    }
+
     public void beginAttempt() {
         traceSession.beginAttempt();
     }
@@ -109,7 +119,7 @@ public class AnalysisContext {
      * 根据最终响应推断 trace 状态。追问没有结构化结果属于正常，不算证据不足。
      */
     public TraceStatus resolveTraceStatus() {
-        if (verificationError != null && isStructuredExpected()) {
+        if (!verificationIssues.isEmpty() && isStructuredExpected()) {
             return TraceStatus.INSUFFICIENT_EVIDENCE;
         }
         if (response == null) {
@@ -131,6 +141,15 @@ public class AnalysisContext {
 
     public void setTraceError(String traceError) {
         this.traceError = traceError;
+    }
+
+    public String getTraceErrorCode() {
+        return traceErrorCode;
+    }
+
+    public void setTraceErrorCode(String traceErrorCode) {
+        this.traceErrorCode = traceErrorCode;
+        this.traceSession.setErrorCode(traceErrorCode);
     }
 
     /**
@@ -215,34 +234,49 @@ public class AnalysisContext {
         return repairAttempts;
     }
 
-    public String getVerificationError() {
-        return verificationError;
+    public List<VerificationIssue> getVerificationIssues() {
+        return verificationIssues;
     }
 
-    public void setVerificationError(String verificationError) {
-        this.verificationError = verificationError;
+    public void setVerificationIssues(List<VerificationIssue> verificationIssues) {
+        this.verificationIssues = verificationIssues == null ? List.of() : List.copyOf(verificationIssues);
+    }
+
+    public boolean hasVerificationIssues() {
+        return !verificationIssues.isEmpty();
     }
 
     /**
-     * 进入修复轮次：清掉上一次的解析产物，把校验原因追加到 user message。
+     * 供 trace 与日志使用的合并文案；通过时返回 null。
+     */
+    public String getVerificationError() {
+        if (verificationIssues.isEmpty()) {
+            return null;
+        }
+        return String.join("；", verificationIssues.stream().map(VerificationIssue::message).toList());
+    }
+
+    public String getPromptVersion() {
+        return promptVersion;
+    }
+
+    public void setPromptVersion(String promptVersion) {
+        this.promptVersion = promptVersion == null ? "" : promptVersion;
+    }
+
+    /**
+     * 进入修复轮次：清掉上一次的解析产物，把按问题类型生成的修复提示追加到 user message。
      * <p>
      * 修复提示放在不可信输入分隔符之外，避免模型把校验反馈当成待分析素材。
      */
-    public void prepareRepair(String error) {
+    public void prepareRepair(String instruction) {
         this.repairAttempts++;
-        this.verificationError = null;
+        this.verificationIssues = List.of();
         this.response = null;
         this.resultJson = "";
         this.rawOutput = "";
         this.rawResult = "";
-        this.userMessage = baseUserMessage + "\n\n" + repairInstruction(error);
-    }
-
-    private static String repairInstruction(String error) {
-        return "## 上一次输出未通过校验\n"
-                + "问题：" + (error == null || error.isBlank() ? "未解析出结构化结果" : error) + "\n"
-                + "请只输出修正后的完整 JSON，严格遵循系统提示中的格式要求；"
-                + "不要解释，不要用代码块包裹。";
+        this.userMessage = baseUserMessage + "\n\n" + instruction;
     }
 
     public ChatResponse getLastResponse() {

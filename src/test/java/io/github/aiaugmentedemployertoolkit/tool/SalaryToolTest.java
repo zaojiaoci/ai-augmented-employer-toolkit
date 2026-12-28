@@ -1,7 +1,14 @@
 package io.github.aiaugmentedemployertoolkit.tool;
 
+import io.github.aiaugmentedemployertoolkit.service.trace.AnalysisTrace;
+import io.github.aiaugmentedemployertoolkit.service.trace.AnalysisTraceSession;
+import io.github.aiaugmentedemployertoolkit.service.trace.TraceStatus;
 import org.junit.jupiter.api.Test;
+import org.springframework.ai.chat.model.ToolContext;
 
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -59,5 +66,19 @@ class SalaryToolTest {
 
         assertTrue(result.contains("6.5万"), result);
         assertTrue(result.contains("13万"), result);
+    }
+
+    @Test
+    void recordsToolCallIntoRequestTrace() {
+        AnalysisTraceSession session = new AnalysisTraceSession("req-1", "SYNC", null);
+        ToolContext context = new ToolContext(Map.of(AnalysisTraceSession.CONTEXT_KEY, session));
+
+        tool.getSalaryRange("数据分析师", "一线城市", context);
+
+        AnalysisTrace trace = session.finish(TraceStatus.OK, null);
+        assertEquals(1, trace.toolCalls().size());
+        assertEquals("getSalaryRange", trace.toolCalls().get(0).name());
+        assertTrue(trace.toolCalls().get(0).success());
+        assertTrue(trace.toolCalls().get(0).arguments().contains("数据分析师"));
     }
 }

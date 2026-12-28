@@ -17,7 +17,13 @@ public record AnalysisTrace(
         TraceStatus status,
         int attemptCount,
         List<Attempt> attempts,
-        String error
+        String error,
+        String errorCode,
+        String modelName,
+        String temperature,
+        String promptVersion,
+        List<RetrievedDocument> retrieval,
+        List<ToolCall> toolCalls
 ) {
 
     /**

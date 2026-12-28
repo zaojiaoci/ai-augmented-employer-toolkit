@@ -27,6 +27,8 @@ public final class PromptAssemblyStage implements AnalysisStage {
 
     @Override
     public void execute(AnalysisContext context) {
+        context.setPromptVersion(promptBuilder.promptVersion());
+        context.getTraceSession().setPromptVersion(promptBuilder.promptVersion());
         context.setSystemPrompt(promptBuilder.build(context.isFirstTurn(), context.isStreaming()));
         String wrappedInput = validator.wrapAsUntrusted(context.getInput());
         context.setBaseUserMessage(wrappedInput);

@@ -3,8 +3,11 @@ package io.github.aiaugmentedemployertoolkit.service.pipeline.stage;
 import io.github.aiaugmentedemployertoolkit.service.pipeline.AnalysisContext;
 import io.github.aiaugmentedemployertoolkit.service.pipeline.AnalysisStage;
 import io.github.aiaugmentedemployertoolkit.service.pipeline.AnalysisVerifier;
+import io.github.aiaugmentedemployertoolkit.service.pipeline.VerificationIssue;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import java.util.List;
 
 /**
  * 结构化结果校验。
@@ -32,13 +35,14 @@ public final class VerifyStage implements AnalysisStage {
     @Override
     public void execute(AnalysisContext context) {
         if (!context.isStructuredExpected()) {
-            context.setVerificationError(null);
+            context.setVerificationIssues(List.of());
             return;
         }
-        String error = verifier.verify(context.getResponse());
-        context.setVerificationError(error);
-        if (error != null) {
-            log.warn("结构化结果未通过校验（修复次数={}）：{}", context.getRepairAttempts(), error);
+        List<VerificationIssue> issues = verifier.verify(context.getResponse());
+        context.setVerificationIssues(issues);
+        if (!issues.isEmpty()) {
+            log.warn("结构化结果未通过校验（修复次数={}，问题数={}）：{}",
+                    context.getRepairAttempts(), issues.size(), context.getVerificationError());
         }
     }
 }

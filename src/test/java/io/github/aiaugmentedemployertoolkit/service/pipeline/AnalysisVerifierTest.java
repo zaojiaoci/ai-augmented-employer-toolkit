@@ -7,9 +7,9 @@ import io.github.aiaugmentedemployertoolkit.dto.TransitionPath;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AnalysisVerifierTest {
@@ -18,12 +18,16 @@ class AnalysisVerifierTest {
 
     @Test
     void acceptsCompleteAndConsistentResult() {
-        assertNull(verifier.verify(valid()));
+        assertTrue(verifier.verify(valid()).isEmpty());
     }
 
     @Test
     void rejectsUnparsedResult() {
-        assertEquals("未能解析出结构化结果", verifier.verify(null));
+        List<VerificationIssue> issues = verifier.verify(null);
+
+        assertEquals(1, issues.size());
+        assertEquals(VerificationIssue.Type.PARSE_FAILURE, issues.get(0).type());
+        assertEquals("未能解析出结构化结果", issues.get(0).message());
     }
 
     @Test
@@ -31,7 +35,7 @@ class AnalysisVerifierTest {
         AnalyzeResponse response = valid();
         response.setAutomationRatio(null);
 
-        assertEquals("automationRatio 缺失", verifier.verify(response));
+        assertTrue(combined(response).contains("automationRatio 缺失"));
     }
 
     @Test
@@ -39,7 +43,7 @@ class AnalysisVerifierTest {
         AnalyzeResponse response = valid();
         response.setAutomationRatio(1.4);
 
-        assertTrue(verifier.verify(response).contains("越界"));
+        assertTrue(combined(response).contains("越界"));
     }
 
     @Test
@@ -48,7 +52,7 @@ class AnalysisVerifierTest {
         response.setAutomationRatio(0.0);
         response.setTaskBreakdown(new TaskBreakdown(List.of(), List.of(), List.of()));
 
-        assertEquals("taskBreakdown 为空", verifier.verify(response));
+        assertTrue(combined(response).contains("taskBreakdown 为空"));
     }
 
     @Test
@@ -56,7 +60,7 @@ class AnalysisVerifierTest {
         AnalyzeResponse response = valid();
         response.setAutomationRatio(0.95);
 
-        assertTrue(verifier.verify(response).contains("不一致"));
+        assertTrue(combined(response).contains("不一致"));
     }
 
     @Test
@@ -64,7 +68,28 @@ class AnalysisVerifierTest {
         AnalyzeResponse response = valid();
         response.setTransitionPath(null);
 
-        assertEquals("transitionPath 缺失", verifier.verify(response));
+        assertTrue(combined(response).contains("transitionPath 缺失"));
+    }
+
+    @Test
+    void collectsAllProblemsInsteadOfStoppingAtFirst() {
+        AnalyzeResponse response = valid();
+        response.setAutomationRatio(null);
+        response.setSummary(" ");
+        response.setTransitionPath(null);
+
+        List<VerificationIssue> issues = verifier.verify(response);
+
+        assertTrue(issues.size() >= 3);
+        assertTrue(issues.stream().anyMatch(i -> i.message().contains("automationRatio")));
+        assertTrue(issues.stream().anyMatch(i -> i.message().contains("summary")));
+        assertTrue(issues.stream().anyMatch(i -> i.message().contains("transitionPath")));
+    }
+
+    private String combined(AnalyzeResponse response) {
+        return verifier.verify(response).stream()
+                .map(VerificationIssue::message)
+                .collect(Collectors.joining("；"));
     }
 
     private static AnalyzeResponse valid() {

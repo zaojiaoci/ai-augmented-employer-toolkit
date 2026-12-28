@@ -4,12 +4,17 @@ import io.github.aiaugmentedemployertoolkit.config.SystemPrompt;
 import io.github.aiaugmentedemployertoolkit.config.properties.AnalysisProperties;
 import io.github.aiaugmentedemployertoolkit.dto.AnalysisStatus;
 import io.github.aiaugmentedemployertoolkit.dto.AnalyzeResponse;
+import io.github.aiaugmentedemployertoolkit.service.error.AnalysisErrorCode;
+import io.github.aiaugmentedemployertoolkit.service.error.AnalysisException;
+import io.github.aiaugmentedemployertoolkit.service.error.ErrorClassifier;
 import io.github.aiaugmentedemployertoolkit.service.pipeline.AnalysisContext;
 import io.github.aiaugmentedemployertoolkit.service.pipeline.AnalysisPipeline;
 import io.github.aiaugmentedemployertoolkit.service.pipeline.AnalysisPromptBuilder;
 import io.github.aiaugmentedemployertoolkit.service.pipeline.AnalysisResponseParser;
 import io.github.aiaugmentedemployertoolkit.service.pipeline.AnalysisVerifier;
 import io.github.aiaugmentedemployertoolkit.service.pipeline.OutputGuard;
+import io.github.aiaugmentedemployertoolkit.service.pipeline.RepairPolicy;
+import io.github.aiaugmentedemployertoolkit.service.pipeline.VerificationIssue;
 import io.github.aiaugmentedemployertoolkit.service.pipeline.stage.ConversationMemoryStage;
 import io.github.aiaugmentedemployertoolkit.service.pipeline.stage.InputValidationStage;
 import io.github.aiaugmentedemployertoolkit.service.pipeline.stage.OutputGuardStage;
@@ -20,8 +25,10 @@ import io.github.aiaugmentedemployertoolkit.service.pipeline.stage.SessionHistor
 import io.github.aiaugmentedemployertoolkit.service.pipeline.stage.StanceGuardStage;
 import io.github.aiaugmentedemployertoolkit.service.pipeline.stage.UsageMetricsStage;
 import io.github.aiaugmentedemployertoolkit.service.pipeline.stage.VerifyStage;
+import io.github.aiaugmentedemployertoolkit.service.trace.AnalysisTraceSession;
 import io.github.aiaugmentedemployertoolkit.service.trace.AnalysisTraceStore;
 import io.github.aiaugmentedemployertoolkit.service.trace.RequestIds;
+import io.github.aiaugmentedemployertoolkit.service.trace.RetrievalTraceRecorder;
 import io.github.aiaugmentedemployertoolkit.service.trace.TraceStatus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -36,6 +43,8 @@ import reactor.core.scheduler.Schedulers;
 import reactor.util.retry.Retry;
 
 import java.time.Duration;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -67,11 +76,11 @@ public class AnalyzeService {
     private final AnalysisResponseParser parser;
     private final OutputGuard outputGuard;
     private final LlmUsageMetrics metrics;
+    private final RepairPolicy repairPolicy;
 
     private final long timeoutSeconds;
     private final long streamTimeoutSeconds;
     private final int maxRetries;
-    private final int maxRepairs;
     private final AnalysisTraceStore traceStore;
 
     /**
@@ -106,6 +115,7 @@ public class AnalyzeService {
         this.metrics = metrics;
         this.traceStore = traceStore;
         this.promptBuilder = new AnalysisPromptBuilder(systemPrompt);
+        this.repairPolicy = new RepairPolicy(analysis.maxRepairs(), promptBuilder);
         this.parser = new AnalysisResponseParser();
         this.outputGuard = new OutputGuard(knowledgeBase, new StanceGuard());
         this.pipeline = AnalysisPipeline.builder()
@@ -123,10 +133,9 @@ public class AnalyzeService {
         this.timeoutSeconds = analysis.timeoutSeconds();
         this.streamTimeoutSeconds = analysis.streamTimeoutSeconds();
         this.maxRetries = analysis.maxRetries();
-        this.maxRepairs = analysis.maxRepairs();
 
         log.info("分析管线已装配：before={} after={} maxRepairs={}",
-                pipeline.beforeStageNames(), pipeline.afterStageNames(), this.maxRepairs);
+                pipeline.beforeStageNames(), pipeline.afterStageNames(), analysis.maxRepairs());
     }
 
     /**
@@ -138,6 +147,8 @@ public class AnalyzeService {
         try {
             pipeline.runBefore(context);
         } catch (RuntimeException e) {
+            AnalysisException classified = ErrorClassifier.classify(e);
+            context.setTraceErrorCode(classified.code().name());
             traceStore.record(context.finishTrace(TraceStatus.ERROR, rootMessage(e)));
             throw e;
         }
@@ -147,11 +158,12 @@ public class AnalyzeService {
             traceStore.record(context.finishTrace(context.resolveTraceStatus(), context.getTraceError()));
             return response;
         } catch (RuntimeException e) {
+            AnalysisException classified = ErrorClassifier.classify(e);
             metrics.recordError(context.label());
-            String message = rootMessage(e);
-            context.setTraceError(message);
-            traceStore.record(context.finishTrace(TraceStatus.ERROR, message));
-            throw new IllegalStateException("AI 分析失败：" + message, e);
+            context.setTraceErrorCode(classified.code().name());
+            context.setTraceError(rootMessage(e));
+            traceStore.record(context.finishTrace(TraceStatus.ERROR, context.getTraceError()));
+            throw classified;
         }
     }
 
@@ -169,7 +181,13 @@ public class AnalyzeService {
         try {
             pipeline.runBefore(context);
         } catch (RuntimeException e) {
+            AnalysisException classified = ErrorClassifier.classify(e);
+            context.setTraceErrorCode(classified.code().name());
             traceStore.record(context.finishTrace(TraceStatus.ERROR, rootMessage(e)));
+            // 校验/限流发生在响应提交前，同步抛出才能由 Controller 映射为 ProblemDetail
+            if (e instanceof IllegalArgumentException || e instanceof AnalysisException) {
+                throw e;
+            }
             return Flux.error(e);
         }
 
@@ -183,6 +201,7 @@ public class AnalyzeService {
                 .system(context.getSystemPrompt())
                 .messages(context.getHistory())
                 .user(context.getUserMessage())
+                .toolContext(Map.of(AnalysisTraceSession.CONTEXT_KEY, context.getTraceSession()))
                 .stream()
                 .chatResponse()
                 .timeout(Duration.ofSeconds(streamTimeoutSeconds))
@@ -190,6 +209,7 @@ public class AnalyzeService {
                     if (hasUsage(response)) {
                         lastResponseWithUsage.set(response);
                     }
+                    RetrievalTraceRecorder.record(context, response);
                 })
                 .map(AnalyzeService::textOf)
                 .filter(text -> !text.isEmpty())
@@ -209,10 +229,11 @@ public class AnalyzeService {
 
         return body.concatWith(tail)
                 .onErrorResume(error -> {
+                    AnalysisException classified = ErrorClassifier.classify(error);
                     metrics.recordError(context.label());
-                    String message = rootMessage(error);
-                    context.setTraceError(message);
-                    return Flux.error(new IllegalStateException("AI 分析失败：" + message, error));
+                    context.setTraceErrorCode(classified.code().name());
+                    context.setTraceError(rootMessage(error));
+                    return Flux.error(classified);
                 })
                 .doFinally(signal -> {
                     TraceStatus status;
@@ -237,26 +258,27 @@ public class AnalyzeService {
     private AnalyzeResponse executeSyncWithRepair(AnalysisContext context) {
         runAttempt(context, true);
 
-        while (context.getVerificationError() != null && context.getRepairAttempts() < maxRepairs) {
+        while (repairPolicy.shouldRepair(context)) {
             log.warn("分析结果未通过校验，触发第 {} 次修复：{}",
                     context.getRepairAttempts() + 1, context.getVerificationError());
-            context.prepareRepair(context.getVerificationError());
-            // 修复轮只要求纯 JSON，避免又输出正文
-            context.setSystemPrompt(promptBuilder.build(true, false));
+            repairPolicy.prepareNext(context);
             try {
                 runAttempt(context, false);
             } catch (RuntimeException e) {
                 metrics.recordError(context.label());
                 String message = rootMessage(e);
                 log.warn("修复调用失败，降级为证据不足：{}", message);
+                context.setTraceErrorCode(ErrorClassifier.classify(e).code().name());
                 context.setTraceError(message);
-                context.setVerificationError("修复调用失败：" + message);
+                context.setVerificationIssues(List.of(new VerificationIssue(
+                        VerificationIssue.Type.REPAIR_FAILED, "修复调用失败：" + message)));
                 break;
             }
         }
 
-        if (context.getVerificationError() != null) {
+        if (context.hasVerificationIssues()) {
             log.warn("修复后仍未通过校验，返回证据不足：{}", context.getVerificationError());
+            context.setTraceErrorCode(AnalysisErrorCode.INSUFFICIENT_EVIDENCE.name());
             AnalyzeResponse fallback = insufficientEvidence(context.getVerificationError());
             context.setResponse(fallback);
             return fallback;
@@ -271,6 +293,7 @@ public class AnalyzeService {
         context.beginAttempt();
         try {
             invokeModel(context, withRetry);
+            RetrievalTraceRecorder.record(context, context.getLastResponse());
             pipeline.runAfter(context);
             context.endAttempt(context.getVerificationError(), null);
         } catch (RuntimeException e) {
@@ -302,13 +325,12 @@ public class AnalyzeService {
      */
     private Mono<Void> repairStream(AnalysisContext context) {
         return Mono.defer(() -> {
-            if (!needsRepair(context)) {
+            if (!repairPolicy.shouldRepair(context)) {
                 return Mono.empty();
             }
             log.warn("流式结果未通过校验，触发第 {} 次修复：{}",
                     context.getRepairAttempts() + 1, context.getVerificationError());
-            context.prepareRepair(context.getVerificationError());
-            context.setSystemPrompt(promptBuilder.build(true, false));
+            repairPolicy.prepareNext(context);
             context.beginAttempt();
 
             return Mono.fromCallable(() -> callModel(context))
@@ -318,6 +340,7 @@ public class AnalyzeService {
                         context.setLastResponse(response);
                         context.setRawOutput(textOf(response));
                         context.setRawResult(textOf(response));
+                        RetrievalTraceRecorder.record(context, response);
                         pipeline.runAfter(context);
                         context.endAttempt(context.getVerificationError(), null);
                     })
@@ -325,19 +348,15 @@ public class AnalyzeService {
                         metrics.recordError(context.label());
                         String message = rootMessage(error);
                         log.warn("修复调用失败，保留正文并放弃结构化结果：{}", message);
+                        context.setTraceErrorCode(ErrorClassifier.classify(error).code().name());
                         context.endAttempt(null, message);
                         context.setTraceError(message);
-                        context.setVerificationError("修复调用失败：" + message);
+                        context.setVerificationIssues(List.of(new VerificationIssue(
+                                VerificationIssue.Type.REPAIR_FAILED, "修复调用失败：" + message)));
                         return Mono.empty();
                     })
                     .then(Mono.defer(() -> repairStream(context)));
         });
-    }
-
-    private boolean needsRepair(AnalysisContext context) {
-        return context.isStructuredExpected()
-                && context.getVerificationError() != null
-                && context.getRepairAttempts() < maxRepairs;
     }
 
     /**
@@ -359,6 +378,7 @@ public class AnalyzeService {
         return chatClient.prompt()
                 .system(context.getSystemPrompt())
                 .user(context.getUserMessage())
+                .toolContext(Map.of(AnalysisTraceSession.CONTEXT_KEY, context.getTraceSession()))
                 .call()
                 .chatResponse();
     }
@@ -371,8 +391,9 @@ public class AnalyzeService {
         String rest = context.getRestText();
         Flux<String> events;
 
-        if (context.getVerificationError() != null) {
+        if (context.hasVerificationIssues()) {
             log.warn("结构化结果未通过校验，本次只返回正文：{}", context.getVerificationError());
+            context.setTraceErrorCode(AnalysisErrorCode.INSUFFICIENT_EVIDENCE.name());
             events = rest.isEmpty() ? Flux.empty() : Flux.just(rest);
         } else {
             String resultJson = context.getResultJson();

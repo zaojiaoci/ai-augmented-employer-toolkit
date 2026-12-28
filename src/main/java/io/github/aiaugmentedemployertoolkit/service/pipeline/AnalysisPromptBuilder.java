@@ -5,6 +5,13 @@ import io.github.aiaugmentedemployertoolkit.dto.LlmAnalysisPayload;
 import io.github.aiaugmentedemployertoolkit.service.ResultSplitter;
 import org.springframework.ai.converter.BeanOutputConverter;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
+
 /**
  * 系统提示词装配。
  * <p>
@@ -14,11 +21,20 @@ import org.springframework.ai.converter.BeanOutputConverter;
 public final class AnalysisPromptBuilder {
 
     private final String baseSystemPrompt;
+    private final String promptVersion;
     private final BeanOutputConverter<LlmAnalysisPayload> outputConverter =
             new BeanOutputConverter<>(LlmAnalysisPayload.class);
 
     public AnalysisPromptBuilder(SystemPrompt systemPrompt) {
         this.baseSystemPrompt = systemPrompt.text();
+        this.promptVersion = hash(this.baseSystemPrompt);
+    }
+
+    /**
+     * 系统提示词内容哈希前 8 位，写入 trace 用于区分不同提示词版本。
+     */
+    public String promptVersion() {
+        return promptVersion;
     }
 
     /**
@@ -45,5 +61,50 @@ public final class AnalysisPromptBuilder {
             sb.append("\n\n请只输出 JSON，不要输出任何其他文字。\n");
         }
         return sb.toString();
+    }
+
+    /**
+     * 按校验问题类型生成修复提示：
+     * 解析失败只要求 JSON；字段缺失重申 schema；比例不一致要求重算。
+     */
+    public String repairInstruction(List<VerificationIssue> issues) {
+        Set<VerificationIssue.Type> types = issues.stream()
+                .map(VerificationIssue::type)
+                .collect(Collectors.toSet());
+
+        StringBuilder sb = new StringBuilder("## 上一次输出未通过校验\n问题：\n");
+        for (VerificationIssue issue : issues) {
+            sb.append("- ").append(issue.message()).append('\n');
+        }
+        sb.append("\n修复要求：\n");
+        if (types.contains(VerificationIssue.Type.PARSE_FAILURE)) {
+            sb.append("- 上一次输出不是合法 JSON。只输出一个 JSON 对象本身，不要代码块、不要解释。\n");
+        }
+        if (types.contains(VerificationIssue.Type.MISSING_FIELD)) {
+            sb.append("- 请按以下 schema 补齐缺失字段，字段名与类型必须完全一致：\n")
+                    .append(outputConverter.getFormat()).append('\n');
+        }
+        if (types.contains(VerificationIssue.Type.INVALID_VALUE)) {
+            sb.append("- 请修正取值不合法或越界的字段。\n");
+        }
+        if (types.contains(VerificationIssue.Type.RATIO_MISMATCH)) {
+            sb.append("- 请重新计算 automationRatio，使其与任务拆解一致，并在 ratioBasis 中写明推导。\n");
+        }
+        sb.append("请只输出修正后的完整 JSON；不要解释，不要用代码块包裹。");
+        return sb.toString();
+    }
+
+    private static String hash(String text) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(text.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < 4; i++) {
+                sb.append(String.format("%02x", digest[i]));
+            }
+            return sb.toString();
+        } catch (NoSuchAlgorithmException e) {
+            return "unknown";
+        }
     }
 }

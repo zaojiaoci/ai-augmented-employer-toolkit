@@ -376,11 +376,17 @@ curl http://localhost:8089/api/usage
 
 ### 错误响应
 
-| 状态码 | 触发条件 |
-|--------|----------|
-| `400` | 岗位描述为空或超过长度上限 |
-| `429` | 触发限流 |
-| `502` | LLM 调用失败或超时 |
+所有非流式错误统一返回 RFC 7807 `ProblemDetail`，并附带 `code` 与 `requestId`：
+
+| 状态码 | code | 触发条件 |
+|--------|------|----------|
+| `400` | `VALIDATION` | 岗位描述为空或超过长度上限 |
+| `409` | `EVALUATION_DISABLED` | 评估功能未开启 |
+| `429` | `RATE_LIMITED` | 触发限流，响应头带 `Retry-After` |
+| `502` | `MODEL_ERROR` | LLM 调用失败 |
+| `504` | `MODEL_TIMEOUT` | LLM 调用超时 |
+
+分析结果「证据不足」不是 HTTP 错误：接口返回 `200`，响应体 `status=INSUFFICIENT_EVIDENCE`，`automationRatio=null`。流式接口在响应提交前的校验/限流同样返回 `ProblemDetail`；提交后的上游错误以流错误结束，trace 中记录 `errorCode`。
 
 ## 系统架构
 

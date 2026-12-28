@@ -10,6 +10,9 @@ import java.util.List;
  */
 public final class AnalysisTraceSession {
 
+    /** 通过 ToolContext 传给工具，用于把工具调用写回当前请求的 trace。 */
+    public static final String CONTEXT_KEY = "analysisTraceSession";
+
     private final String requestId;
     private final String mode;
     private final String sessionId;
@@ -17,10 +20,16 @@ public final class AnalysisTraceSession {
     private final long startedAtNanos = System.nanoTime();
 
     private final List<AnalysisTrace.Attempt> attempts = new ArrayList<>();
+    private final List<RetrievedDocument> retrieval = new ArrayList<>();
+    private final List<ToolCall> toolCalls = new ArrayList<>();
     private long attemptStartedNanos;
     private TokenUsage lastUsage = TokenUsage.zero();
     private boolean attemptOpen;
     private boolean recorded;
+    private String errorCode;
+    private String modelName;
+    private String temperature = "provider-default";
+    private String promptVersion;
 
     public AnalysisTraceSession(String requestId, String mode, String sessionId) {
         this.requestId = requestId;
@@ -41,6 +50,40 @@ public final class AnalysisTraceSession {
     public synchronized void recordUsage(TokenUsage usage) {
         if (attemptOpen && usage != null) {
             this.lastUsage = usage;
+        }
+    }
+
+    /**
+     * 记录本次请求的错误分类；成功请求保持 null。
+     */
+    public synchronized void setErrorCode(String errorCode) {
+        this.errorCode = errorCode;
+    }
+
+    public synchronized void setModelInfo(String modelName, String temperature) {
+        this.modelName = modelName;
+        if (temperature != null && !temperature.isBlank()) {
+            this.temperature = temperature;
+        }
+    }
+
+    public synchronized void setPromptVersion(String promptVersion) {
+        this.promptVersion = promptVersion;
+    }
+
+    /**
+     * 召回结果每次生成尝试可能不同，以最后一次为准。
+     */
+    public synchronized void recordRetrieval(List<RetrievedDocument> documents) {
+        this.retrieval.clear();
+        if (documents != null) {
+            this.retrieval.addAll(documents);
+        }
+    }
+
+    public synchronized void recordToolCall(ToolCall call) {
+        if (call != null) {
+            this.toolCalls.add(call);
         }
     }
 
@@ -76,6 +119,12 @@ public final class AnalysisTraceSession {
                 status,
                 attempts.size(),
                 List.copyOf(attempts),
-                error);
+                error,
+                errorCode,
+                modelName,
+                temperature,
+                promptVersion,
+                List.copyOf(retrieval),
+                List.copyOf(toolCalls));
     }
 }

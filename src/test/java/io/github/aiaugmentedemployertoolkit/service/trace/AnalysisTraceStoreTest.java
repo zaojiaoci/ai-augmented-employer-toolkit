@@ -35,6 +35,7 @@ class AnalysisTraceStoreTest {
 
     private static AnalysisTrace trace(String requestId) {
         return new AnalysisTrace(requestId, "SYNC", null, 0L, 0L,
-                TraceStatus.OK, 0, List.of(), null);
+                TraceStatus.OK, 0, List.of(), null, null,
+                null, null, null, List.of(), List.of());
     }
 }

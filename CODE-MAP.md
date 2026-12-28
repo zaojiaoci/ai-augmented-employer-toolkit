@@ -140,7 +140,7 @@ Stage 之间不互相调用，只读写 `AnalysisContext`；模型调用固定�
 | `InMemoryConversationMemory` | 内存实现 | 滑动窗口 + TTL + 最大会话数，定时清理 |
 | `InputValidator` | 输入治理 | 长度/空白校验、提示注入特征检测、用分隔符包裹不可信输入 |
 | `TokenBucketRateLimiter` | 令牌桶限流 | 同步与流式独立 key；带 key 数量上限，防内存膨胀 |
-| `RateLimitExceededException` | 限流异常 | 控制器映射为 429 |
+| `RateLimitExceededException` | 限流异常 | 继承 `AnalysisException`，错误码 `RATE_LIMITED`，控制器统一映射为 429 |
 | `ResultSplitter` | 流式分流器 | 用滑动窗口识别分隔标记，把正文与 JSON 分开，避免标记被截断 |
 | `LlmUsageMetrics` | 全局用量指标 | 调用次数、prompt/completion token、错误数 |
 | `KnowledgeBaseService` | 知识库装载 | 读取 `knowledge/*.md`，解析 front-matter 的 `credibility`，切块入向量库，并提供示意数据护栏与来源映射 |
@@ -149,16 +149,34 @@ Stage 之间不互相调用，只读写 `AnalysisContext`；模型调用固定�
 | `AnalysisEvaluator` | LLM-as-judge | 相关性 + 忠实度 + 转岗质量三个维度；默认关闭，避免进入用户请求链路 |
 | `TransitionQualityJudge` | 转岗建议评分器 | 按一致性 / 可操作性 / 立场 rubric 打分，解析失败降级为中性 0.5 |
 
+### 4.5.1 `service.error`：错误契约
+
+| 类 | 作用 |
+|---|---|
+| `AnalysisErrorCode` | `VALIDATION / RATE_LIMITED / MODEL_TIMEOUT / MODEL_ERROR / INSUFFICIENT_EVIDENCE / EVALUATION_DISABLED`，每个码自带 HTTP 状态与标题。 |
+| `AnalysisException` | 带错误码的业务异常；Controller 统一映射为 `ProblemDetail`，trace 记录 `errorCode`。 |
+| `ErrorClassifier` | 把上游异常归一：明确超时 → `MODEL_TIMEOUT`，校验 → `VALIDATION`，其余 → `MODEL_ERROR`。
+
+### 4.5.2 `service.rag`：可信度上下文
+
+| 类 | 作用 |
+|---|---|
+| `CredibilityContextVectorStore` | 装饰检索出口：每条片段前置 `[来源 | 可信度]`；决策类查询追加 `credibility != 'illustrative'` 过滤。 |
+| `QueryIntent` | 用关键词判断问题是否属于决策类（替代率、裁员、转岗、薪资等）。 |
+
 ### 4.6 `service.pipeline`：管线骨架与协作者
 
 | 类 | 作用 |
 |---|---|
 | `AnalysisPipeline` | 持有 before/after 两组 Stage，按序执行；模型调用是两组之间的边界。 |
 | `AnalysisStage` | 阶段接口：`name()` + `execute(context)`。 |
-| `AnalysisContext` | 单次请求的可变状态：输入、历史、提示词、模型响应、正文、JSON、修复次数、校验原因、trace session。 |
-| `AnalysisPromptBuilder` | 装配系统提示词；需要结构化输出时追加 `BeanOutputConverter` schema 与流式标记约定。 |
+| `AnalysisContext` | 单次请求的可变状态：输入、历史、提示词、模型响应、正文、JSON、修复次数、校验问题列表、promptVersion、trace session。 |
+| `AnalysisPromptBuilder` | 装配系统提示词；需要结构化输出时追加 `BeanOutputConverter` schema 与流式标记约定；按问题类型生成修复提示；提供提示词内容哈希。 |
 | `AnalysisResponseParser` | 严格解析：无法解析返回 `null`，不伪造 0.5；负责单行 JSON 压缩与护栏后重序列化。 |
-| `AnalysisVerifier` | 确定性校验：字段完整性、比例范围、比例与任务拆解是否自洽、转岗路径是否完整。 |
+| `AnalysisVerifier` | 确定性校验规则链：收集全部问题（字段完整性、比例范围、比例自洽、转岗路径），而不是命中第一条就返回。 |
+| `VerificationIssue` | 一条校验问题：`PARSE_FAILURE / MISSING_FIELD / INVALID_VALUE / RATIO_MISMATCH / REPAIR_FAILED`。 |
+| `VerificationRule` | 单条校验规则接口，便于新增规则与单独测试。 |
+| `RepairPolicy` | 同步/流式共用的修复策略：是否修复、按问题类型生成提示、清理上一轮产物。 |
 | `OutputGuard` | 输出层两道护栏：示意数据脱敏 + 立场检测，并把结果写入 `DataGuard`。 |
 
 ### 4.7 `service.pipeline.stage`：十个阶段
@@ -173,16 +191,19 @@ Stage 之间不互相调用，只读写 `AnalysisContext`；模型调用固定�
 | `ConversationMemoryStage` | `write-memory` | 流式首轮写入记忆；修复轮跳过，避免一条回答存两次。 |
 | `StanceGuardStage` | `check-stance` | 对流式可见正文做立场告警（正文已下发，无法回改）。 |
 | `ResultParsingStage` | `parse-result` | 解析结构化结果；修复轮把状态标记为 `REPAIRED`。 |
-| `VerifyStage` | `verify-result` | 调用 `AnalysisVerifier`，把失败原因写入上下文；追问轮跳过。 |
+| `VerifyStage` | `verify-result` | 调用 `AnalysisVerifier`，收集全部问题写入上下文；追问轮跳过。 |
 | `OutputGuardStage` | `apply-output-guard` | 脱敏正文尾部、对结构化结果施加护栏并重新序列化。 |
 
 ### 4.8 `service.trace`：请求级追踪
 
 | 类 | 作用 |
 |---|---|
-| `AnalysisTrace` | 不可变快照：requestId、模式、状态、耗时、每次尝试（耗时/token/校验原因/错误）。 |
-| `AnalysisTraceSession` | 单请求尝试状态机：开/关 attempt、累计 token、幂等产出快照。 |
+| `AnalysisTrace` | 不可变快照：requestId、模式、状态、耗时、每次尝试（耗时/token/校验原因/错误）、错误码、模型名、温度、promptVersion、RAG 召回、工具调用。 |
+| `AnalysisTraceSession` | 单请求尝试状态机：开/关 attempt、累计 token、记录召回与工具调用、幂等产出快照。 |
 | `AnalysisTraceStore` | 一条 JSON 日志 + 最近 N 条内存记录；支持按 requestId 回查。 |
+| `RetrievalTraceRecorder` | 从 `ChatResponse` 元数据提取 RAG 召回（docId/source/credibility）与模型名。 |
+| `RetrievedDocument` | 一条召回元数据，不含正文。 |
+| `ToolCall` | 一次工具调用的名称、参数摘要、耗时、成败。 |
 | `TokenUsage` | prompt/completion/total token 值对象，从 `ChatResponse` 提取。 |
 | `TraceStatus` | `OK / REPAIRED / INSUFFICIENT_EVIDENCE / ERROR / CANCELLED`。 |
 | `RequestIds` | 从 MDC 读取 requestId，校验字符集，缺失时生成。 |
@@ -197,7 +218,7 @@ Stage 之间不互相调用，只读写 `AnalysisContext`；模型调用固定�
 
 | 类 | 作用 |
 |---|---|
-| `SalaryTool` | 暴露给模型的薪资查询工具，通过 `@Tool` 注册到 `ChatClient`。 |
+| `SalaryTool` | 暴露给模型的薪资查询工具；通过 `ToolContext` 把调用名称、参数摘要、耗时与成败写回请求 trace。 |
 
 ### 4.11 `resources`
 

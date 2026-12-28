@@ -1,5 +1,8 @@
 package io.github.aiaugmentedemployertoolkit.tool;
 
+import io.github.aiaugmentedemployertoolkit.service.trace.AnalysisTraceSession;
+import io.github.aiaugmentedemployertoolkit.service.trace.ToolCall;
+import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.stereotype.Component;
@@ -68,7 +71,28 @@ public class SalaryTool {
     @Tool(description = "查询指定职业在不同城市等级的薪资范围。当用户询问转岗后薪资预期、待遇对比时调用此工具。")
     public String getSalaryRange(
             @ToolParam(description = "职业名称，例如：数据分析师、Python开发工程师、项目经理") String roleName,
-            @ToolParam(description = "城市等级：一线城市、二线城市 或 三线城市。不指定则返回所有城市等级数据", required = false) String cityTier) {
+            @ToolParam(description = "城市等级：一线城市、二线城市 或 三线城市。不指定则返回所有城市等级数据", required = false) String cityTier,
+            ToolContext toolContext) {
+
+        long startedAtNanos = System.nanoTime();
+        try {
+            String result = doGetSalaryRange(roleName, cityTier);
+            record(toolContext, roleName, cityTier, startedAtNanos, true, null);
+            return result;
+        } catch (RuntimeException e) {
+            record(toolContext, roleName, cityTier, startedAtNanos, false, e.getMessage());
+            throw e;
+        }
+    }
+
+    /**
+     * 直接调用入口，保留给测试与内部使用，不参与模型工具 schema。
+     */
+    public String getSalaryRange(String roleName, String cityTier) {
+        return doGetSalaryRange(roleName, cityTier);
+    }
+
+    private String doGetSalaryRange(String roleName, String cityTier) {
 
         Map<String, int[]> tiers = SALARY_DB.get(roleName);
         if (tiers == null) {
@@ -93,6 +117,20 @@ public class SalaryTool {
                         .append(toWan(range[1])).append("）\n")
         );
         return sb.toString().trim();
+    }
+
+    private static void record(ToolContext toolContext, String roleName, String cityTier,
+                               long startedAtNanos, boolean success, String error) {
+        if (toolContext == null || toolContext.getContext() == null) {
+            return;
+        }
+        Object value = toolContext.getContext().get(AnalysisTraceSession.CONTEXT_KEY);
+        if (!(value instanceof AnalysisTraceSession session)) {
+            return;
+        }
+        long durationMs = Math.max(0, (System.nanoTime() - startedAtNanos) / 1_000_000);
+        String arguments = "role=" + roleName + ", cityTier=" + (cityTier == null ? "all" : cityTier);
+        session.recordToolCall(new ToolCall("getSalaryRange", arguments, durationMs, success, error));
     }
 
     /**

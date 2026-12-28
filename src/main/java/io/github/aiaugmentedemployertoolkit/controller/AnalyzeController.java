@@ -9,20 +9,21 @@ import io.github.aiaugmentedemployertoolkit.service.AnalyzeService;
 import io.github.aiaugmentedemployertoolkit.service.ConversationMemory;
 import io.github.aiaugmentedemployertoolkit.service.KnowledgeBaseService;
 import io.github.aiaugmentedemployertoolkit.service.LlmUsageMetrics;
-import io.github.aiaugmentedemployertoolkit.service.RateLimitExceededException;
+import io.github.aiaugmentedemployertoolkit.service.error.AnalysisErrorCode;
+import io.github.aiaugmentedemployertoolkit.service.error.AnalysisException;
 import io.github.aiaugmentedemployertoolkit.service.security.SessionTokenService;
 import io.github.aiaugmentedemployertoolkit.service.trace.AnalysisTrace;
 import io.github.aiaugmentedemployertoolkit.service.trace.AnalysisTraceStore;
+import io.github.aiaugmentedemployertoolkit.service.trace.RequestIds;
 import jakarta.servlet.http.HttpServletResponse;
-import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import reactor.core.publisher.Flux;
 
-import java.time.Instant;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -170,11 +171,11 @@ public class AnalyzeController {
     @PostMapping("/evaluate")
     public ResponseEntity<?> evaluate(@RequestBody EvaluateRequest request) {
         if (!analysisEvaluator.isEnabled()) {
-            return error(HttpStatus.CONFLICT, "评估功能未开启，请设置 app.evaluation.enabled=true");
+            return problem(AnalysisErrorCode.EVALUATION_DISABLED, "评估功能未开启，请设置 app.evaluation.enabled=true");
         }
         String jobDescription = request == null ? null : request.getJobDescription();
         if (jobDescription == null || jobDescription.isBlank()) {
-            return error(HttpStatus.BAD_REQUEST, "jobDescription 不能为空");
+            return problem(AnalysisErrorCode.VALIDATION, "jobDescription 不能为空");
         }
 
         String answer = request.getAnswer();
@@ -190,19 +191,19 @@ public class AnalyzeController {
         return ResponseEntity.ok(analysisEvaluator.evaluateWithTexts(jobDescription, request.getDocuments(), answer, transition));
     }
 
-    @ExceptionHandler(IllegalArgumentException.class)
-    public ResponseEntity<Map<String, Object>> handleBadRequest(IllegalArgumentException e) {
-        return error(HttpStatus.BAD_REQUEST, e.getMessage());
+    @ExceptionHandler(AnalysisException.class)
+    public ResponseEntity<ProblemDetail> handleAnalysisFailure(AnalysisException e) {
+        return problem(e.code(), e.getMessage());
     }
 
-    @ExceptionHandler(RateLimitExceededException.class)
-    public ResponseEntity<Map<String, Object>> handleTooManyRequests(RateLimitExceededException e) {
-        return error(HttpStatus.TOO_MANY_REQUESTS, e.getMessage());
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<ProblemDetail> handleBadRequest(IllegalArgumentException e) {
+        return problem(AnalysisErrorCode.VALIDATION, e.getMessage());
     }
 
     @ExceptionHandler(IllegalStateException.class)
-    public ResponseEntity<Map<String, Object>> handleUpstreamFailure(IllegalStateException e) {
-        return error(HttpStatus.BAD_GATEWAY, e.getMessage());
+    public ResponseEntity<ProblemDetail> handleUpstreamFailure(IllegalStateException e) {
+        return problem(AnalysisErrorCode.MODEL_ERROR, e.getMessage());
     }
 
     private static String jobDescriptionOf(AnalyzeRequest request) {
@@ -229,12 +230,16 @@ public class AnalyzeController {
         return sb.toString();
     }
 
-    private static ResponseEntity<Map<String, Object>> error(HttpStatus status, String message) {
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("timestamp", Instant.now().toString());
-        body.put("status", status.value());
-        body.put("error", status.getReasonPhrase());
-        body.put("message", message);
-        return ResponseEntity.status(status).body(body);
+    private static ResponseEntity<ProblemDetail> problem(AnalysisErrorCode code, String detail) {
+        ProblemDetail body = ProblemDetail.forStatusAndDetail(code.status(),
+                detail == null || detail.isBlank() ? code.title() : detail);
+        body.setTitle(code.title());
+        body.setProperty("code", code.name());
+        body.setProperty("requestId", RequestIds.current());
+        ResponseEntity.BodyBuilder builder = ResponseEntity.status(code.status());
+        if (code == AnalysisErrorCode.RATE_LIMITED) {
+            builder.header(HttpHeaders.RETRY_AFTER, "1");
+        }
+        return builder.body(body);
     }
 }
