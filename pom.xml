@@ -5,7 +5,7 @@
     <parent>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
-        <version>4.1.1</version>
+        <version>4.2.1</version>
         <relativePath/>
     </parent>
     <groupId>io.github</groupId>
@@ -16,8 +16,8 @@
 
     <properties>
         <java.version>17</java.version>
-        <spring-ai.version>2.0.0-M1</spring-ai.version>
-        <spring-ai-alibaba.version>2.0.0-M1.1</spring-ai-alibaba.version>
+        <spring-ai.version>2.1.1</spring-ai.version>
+        <spring-ai-alibaba.version>2.1.0.1</spring-ai-alibaba.version>
     </properties>
 
     <dependencyManagement>
@@ -55,10 +55,10 @@
             <artifactId>spring-ai-tika-document-reader</artifactId>
         </dependency>
 
-        <!-- RAG: QuestionAnswerAdvisor -->
+        <!-- RAG: QuestionAnswerAdvisor（2.x 起 artifact 改名为 spring-ai-vector-store-advisor） -->
         <dependency>
             <groupId>org.springframework.ai</groupId>
-            <artifactId>spring-ai-advisors-vector-store</artifactId>
+            <artifactId>spring-ai-vector-store-advisor</artifactId>
         </dependency>
 
         <!-- 可观测性：健康检查 + 指标暴露 -->
