@@ -111,6 +111,7 @@ Stage 之间不互相调用，只读写 `AnalysisContext`；模型调用固定�
 | `config/properties/*Properties` | 类型化配置 | `@ConfigurationProperties` record，集中 `app.analysis` / `app.rag` / `app.memory` / `app.rate-limit` / `app.security` / `app.trace` / `app.evaluation`，默认值与边界在 record 内收口 |
 | `RequestIdFilter` | 请求 ID 入口 | 透传 `X-Request-Id` 或生成 UUID，写 MDC + 响应头，限制字符集防日志注入 |
 | `AccessControlFilter` | 接口访问控制 | 运维接口校验管理员 token；会话接口校验 HMAC 凭证；未配置 token 时仅允许 loopback |
+| `KnowledgeBaseHealthIndicator` | 就绪探针 | 知识库加载完成前 `/actuator/health/readiness` 返回 503，避免早到流量拿到空检索 |
 
 ### 4.3 `controller`
 
@@ -285,7 +286,7 @@ knowledge/*.md
 | `GET /api/usage`、`GET /api/traces`、`GET /api/trace/{id}` | 需要 `X-Admin-Token` |
 | `POST /api/evaluate` | 需要 `X-Admin-Token` |
 | `GET /actuator/metrics/**` | 需要 `X-Admin-Token` |
-| `GET /actuator/health` | 公开，供探活 |
+| `GET /actuator/health`、`/health/liveness`、`/health/readiness` | 公开，供探活与就绪判定 |
 
 未配置 `APP_SECURITY_ADMIN_TOKEN` 时，运维接口只允许 `127.0.0.1 / ::1` 访问，避免公网裸奔。
 管理员 token 永远不下发前端；会话凭证只对单个 sessionId 有效，不能横向读取其他会话。

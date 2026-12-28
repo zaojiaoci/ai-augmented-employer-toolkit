@@ -239,6 +239,8 @@ Dockerfile 使用多阶段构建：Maven 编译 + JRE 运行时，最终镜像�
 | 端点 | 说明 |
 |------|------|
 | `GET /actuator/health` | 健康检查，HTTP 200 = 就绪 |
+| `GET /actuator/health/liveness` | 存活探针，进程在跑即为 UP |
+| `GET /actuator/health/readiness` | 就绪探针；知识库加载完成前返回 503 |
 | `GET /actuator/metrics` | 全部 Micrometer 指标（含 JVM + 自定义 LLM 指标） |
 | `GET /actuator/metrics/llm.calls` | LLM 调用次数 |
 | `GET /actuator/metrics/llm.errors` | LLM 调用失败次数 |
@@ -247,6 +249,9 @@ Dockerfile 使用多阶段构建：Maven 编译 + JRE 运行时，最终镜像�
 | `GET /actuator/metrics/llm.total.tokens` | 累计总 tokens |
 
 所有 `llm.*` 指标同时可通过原有端点获取：`GET /api/usage`（保持向后兼容）。
+
+> 知识库在应用启动后才异步加载（约 20 秒），这期间 Tomcat 已开始收请求但向量库还是空的。
+> `readiness` 探针在加载完成前返回 503，K8s/网关据此不转发流量，避免早到请求静默拿到空检索。
 
 ### 测试
 

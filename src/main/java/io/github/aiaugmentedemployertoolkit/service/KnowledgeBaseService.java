@@ -57,6 +57,9 @@ public class KnowledgeBaseService implements ApplicationRunner {
     /** 输出层「示意数据硬护栏」，在 ingest 完成后构建；未加载完成前为 null */
     private IllustrativeDataGuard guard;
 
+    /** 首次加载是否已完成；就绪探针据此判断能否接流量 */
+    private volatile boolean ready;
+
     private final VectorStore vectorStore;
     private final String markdownPattern;
     private final String pdfPattern;
@@ -120,6 +123,15 @@ public class KnowledgeBaseService implements ApplicationRunner {
         } else {
             log.info("未发现 illustrative 文档，输出层示意数据护栏为空（不拦截）");
         }
+
+        this.ready = true;
+    }
+
+    /**
+     * 知识库是否已加载完成。加载未完成时，检索会返回空结果，就绪探针应判为 DOWN。
+     */
+    public boolean isReady() {
+        return ready;
     }
 
     /**
