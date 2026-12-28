@@ -22,11 +22,42 @@ public final class ClientKeyResolver {
             return "global";
         }
         HttpServletRequest request = servletAttributes.getRequest();
-        String forwarded = request.getHeader("X-Forwarded-For");
-        if (forwarded != null && !forwarded.isBlank()) {
-            return sanitize(forwarded.split(",")[0]);
+        String remote = sanitize(request.getRemoteAddr());
+        // 只有请求确实来自本机/内网代理时才信任 X-Forwarded-For，
+        // 避免公网客户端伪造该头绕过按 IP 分桶。
+        if (isTrustedProxy(remote)) {
+            String forwarded = request.getHeader("X-Forwarded-For");
+            if (forwarded != null && !forwarded.isBlank()) {
+                return sanitize(forwarded.split(",")[0]);
+            }
         }
-        return sanitize(request.getRemoteAddr());
+        return remote;
+    }
+
+    private static boolean isTrustedProxy(String address) {
+        if (address == null || address.isBlank()) {
+            return false;
+        }
+        if ("127.0.0.1".equals(address) || "::1".equals(address)
+                || "0:0:0:0:0:0:0:1".equals(address)) {
+            return true;
+        }
+        if (address.startsWith("10.") || address.startsWith("192.168.")) {
+            return true;
+        }
+        if (address.startsWith("172.")) {
+            String[] parts = address.split("\\.");
+            if (parts.length >= 2) {
+                try {
+                    int second = Integer.parseInt(parts[1]);
+                    return second >= 16 && second <= 31;
+                } catch (NumberFormatException ignored) {
+                    return false;
+                }
+            }
+        }
+        // IPv6 ULA（fc00::/7）
+        return address.startsWith("fc") || address.startsWith("fd");
     }
 
     private static String sanitize(String value) {

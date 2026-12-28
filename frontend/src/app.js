@@ -72,6 +72,8 @@ import { escapeHtml, renderMarkdown } from './modules/markdown.js';
                     streamingText.innerHTML = renderMarkdown(fullText, sourceCredibility) + '<span class="streaming-cursor"></span>';
                     streamingText.scrollTop = streamingText.scrollHeight;
                 }
+                // 冲刷解码器，避免最后一个多字节字符因流式解码被丢弃
+                parser.feed(decoder.decode());
                 var finalState = parser.flush();
                 fullText = finalState.fullText;
                 resultPayload = finalState.resultPayload;
@@ -148,6 +150,7 @@ import { escapeHtml, renderMarkdown } from './modules/markdown.js';
                     aiBubble.innerHTML = renderMarkdown(fullText, sourceCredibility) + '<span class="streaming-cursor"></span>';
                     messages.scrollTop = messages.scrollHeight;
                 }
+                parser.feed(decoder.decode());
                 fullText = parser.flush().fullText;
 
                 aiBubble.innerHTML = renderMarkdown(fullText, sourceCredibility);

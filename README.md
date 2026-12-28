@@ -83,10 +83,10 @@
 
 - **流式不再吐 JSON 源码** — 模型先输出自然语言正文，再用 `<!--RESULT-->` 标记换行输出 JSON；服务端拆分后只把正文推给前端，JSON 作为单独一个 `[[RESULT]]` 事件在流结束时下发
 - **输入校验** — 非空、长度上限、控制字符清洗；识别提示词注入特征并告警，同时用分隔符把不可信内容当作纯数据投递给模型
-- **限流** — 令牌桶按客户端 IP 分桶，另有全局日 token 预算；超出返回 HTTP 429
+- **限流** — 令牌桶按客户端 IP + 模式分桶（仅当请求来自可信代理时才采信 `X-Forwarded-For`），另有全局日 token 预算；超出返回 HTTP 429
 - **超时与重试** — 同步调用带超时 + 指数退避重试；流式调用只设超时（重试会导致前端内容重复）
 - **Token 成本统计** — 记录每次调用的 prompt/completion token，暴露在 `GET /api/usage`
-- **会话记忆加固** — 抽象为 `ConversationMemory` 接口；内存实现带 TTL 过期清理、最大会话数限制，裁剪以"一轮"为单位保证 user/assistant 成对
+- **会话记忆加固** — 抽象为 `ConversationMemory` 接口；实现基于 Spring AI `MessageWindowChatMemory`（窗口裁剪交给官方，默认保留 16 条），本项目只补 TTL 过期清理与最大会话数限制；换 `ChatMemoryRepository` 即可接入 Redis/JDBC
 
 ### v0.4 Spring AI Alibaba 增强（可选）
 
@@ -172,6 +172,7 @@ export AI_DASHSCOPE_API_KEY=your_key_here
 | `APP_ANALYSIS_TIMEOUT_SECONDS` | `120` | 同步分析超时 |
 | `APP_ANALYSIS_STREAM_TIMEOUT_SECONDS` | `180` | 流式分析超时（相邻两个 token 的间隔上限） |
 | `APP_ANALYSIS_MAX_RETRIES` | `2` | 同步分析重试次数 |
+| `APP_ANALYSIS_MAX_REPAIRS` | `1` | 校验失败后的修复重跑次数，`0` 表示关闭修复环路 |
 | `APP_ANALYSIS_MAX_INPUT_LENGTH` | `2000` | 岗位描述最大字符数 |
 | `APP_RAG_CHUNK_SIZE` | `600` | 知识库分块大小（字符） |
 | `APP_RAG_TOP_K` | `5` | 向量检索返回条数 |
@@ -184,6 +185,9 @@ export AI_DASHSCOPE_API_KEY=your_key_here
 | `APP_RATE_LIMIT_DAILY_TOKEN_BUDGET` | `2000000` | 全局日 token 预算，耗尽后统一 429 |
 | `APP_RATE_LIMIT_REFILL_PER_MINUTE` | `10` | 令牌补充速率 |
 | `APP_RATE_LIMIT_MAX_TRACKED_KEYS` | `10000` | 最大追踪 key 数 |
+| `APP_TRACE_MAX_RECORDS` | `200` | 内存中保留的 trace 快照条数（供 `/api/trace` 回查） |
+| `APP_SECURITY_ADMIN_TOKEN` | 空 | 运维接口管理员 token；为空时仅本机可访问 |
+| `APP_SECURITY_SESSION_SECRET` | 空 | 会话凭证 HMAC 密钥；为空时生成进程级随机密钥 |
 
 ### 启动
 
@@ -250,7 +254,7 @@ Dockerfile 使用多阶段构建：Maven 编译 + JRE 运行时，最终镜像�
 ./mvnw test
 ```
 
-全部 105 个单元测试使用 mock / 假 `ChatModel`，**不需要 API Key，不发起任何网络请求**，可直接进 CI。
+146 个离线用例使用 mock / 假 `ChatModel`，**不需要 API Key，不发起任何网络请求**，可直接进 CI；另有 3 个 live 用例只在有 key 时执行（见下表），无 key 时自动跳过，合计 149 个。
 
 有两个例外，都会在有 key 的环境里自动执行（无 key 时跳过）：
 
@@ -322,9 +326,18 @@ curl -X POST http://localhost:8089/api/analyze \
     "suggestedRole": "客户关系管理专员",
     "skillGap": "需要学习 CRM 系统操作和数据分析基础能力",
     "encouragement": "你多年的客户服务经验是 AI 无法替代的宝贵资产，转岗是在此之上叠加新能力。"
-  }
+  },
+  "dataGuard": {
+    "illustrativeLeakDetected": false,
+    "redactedFragments": [],
+    "replacementFramingDetected": false,
+    "matchedStancePhrases": []
+  },
+  "status": "OK"
 }
 ```
+
+`status` 取值 `OK / REPAIRED / INSUFFICIENT_EVIDENCE`，由服务端注入：一次校验通过为 `OK`，修复后通过为 `REPAIRED`，修复仍失败则返回 `INSUFFICIENT_EVIDENCE` 且 `automationRatio` 为 `null`。
 
 ### 流式分析（SSE）
 
@@ -408,15 +421,15 @@ curl http://localhost:8089/api/usage
 ```mermaid
 graph TB
     subgraph 输入层
-        A[index.html<br/>原生 HTML/CSS/JS]
+        A[frontend/ Vite<br/>→ static/index.html]
         B[AnalyzeController<br/>REST + SSE]
         A -->|SSE fetch| B
     end
 
     subgraph 业务层
         C[AnalyzeService<br/>核心业务编排]
-        D[ConversationMemory<br/>滑动窗口 + TTL]
-        E[TokenBucketRateLimiter<br/>令牌桶限流]
+        D[SpringAiConversationMemory<br/>ChatMemory + TTL]
+        E[RateLimiter<br/>按 IP 分桶 + 日 token 预算]
         F[InputValidator<br/>校验 + 注入防护]
         G[LlmUsageMetrics<br/>token 用量统计]
     end
@@ -496,8 +509,8 @@ POST /api/analyze/stream?sessionId=xxx
   → AnalyzeController：生成/复用 sessionId
   → AnalyzeService
       ├─ InputValidator：非空 / 长度 / 控制字符 / 注入特征 → 不可信内容包裹
-      ├─ TokenBucketRateLimiter：按客户端 IP 分桶（20 容量 / 10 每分钟补充）
-      ├─ ConversationMemory.history()：取历史（按轮裁剪，保证 user/assistant 成对）
+      ├─ TokenBucketRateLimiter：按客户端 + 模式分桶（20 容量 / 10 每分钟补充）
+      ├─ ConversationMemory.history()：取历史（Spring AI 窗口裁剪，默认 16 条）
       └─ ChatClient.prompt()
            .system(base prompt [+ JSON 格式指令，仅首轮])
            .defaultAdvisors(RagAdvisorFactory.create())  ← 自动选择检索策略
@@ -512,14 +525,14 @@ POST /api/analyze/stream?sessionId=xxx
 
 | 组件 | 版本 | 说明 |
 |------|------|------|
-| Spring Boot | 4.1.1 | 应用框架 |
-| Spring AI | 2.0.0-M1 | AI 集成框架 |
-| Spring AI Alibaba | 2.0.0-M1.1 | 通义千问适配器 |
-| Spring WebFlux | 4.1.1 | SSE 流式响应支持 |
+| Spring Boot | 4.2.1 | 应用框架 |
+| Spring AI | 2.1.1 | AI 集成框架 |
+| Spring AI Alibaba | 2.1.0.1 | 通义千问适配器 |
+| Spring WebFlux | 随 Boot 4.2.1 | SSE 流式响应支持 |
 | Tika | 由 Spring AI BOM 管理 | 文档解析（Markdown + PDF） |
 | SimpleVectorStore | 由 Spring AI BOM 管理 | 内存向量存储 |
 | DashScope Embedding | text-embedding-v3 | 文本向量化 |
-| Java | 17 | 运行时 |
+| Java | 25 | 运行时 |
 | LLM | 通义千问（qwen-plus） | 大语言模型 |
 
 ### 使用的 Spring AI 特性
@@ -626,22 +639,29 @@ src/main/resources/
 | 测试类 | 覆盖内容 |
 |--------|----------|
 | `AnalyzeServiceTest` | 结构化解析、三级降级、流式正文/结果分离、记忆只存正文、首轮与追问的提示词差异、限流、用量统计 |
+| `AnalyzeControllerTest` | 参数绑定、sessionId 生成与复用、400/429/502/409 映射、用量接口、评估接口 |
 | `ResultSplitterTest` | 标记识别、标记跨 token、无标记退化、代码围栏兜底 |
-| `InputValidatorTest` | 空值/超长/控制字符/注入特征/不可信包裹 |
-| `SpringAiConversationMemoryTest` | 成对存储、按轮裁剪、TTL 过期、最大会话数 |
+| `InputValidatorTest` | 清洗、注入特征、**包装只含数据不含元说明**、提示词与分隔符的一致性契约 |
+| `AnalysisVerifierTest` | 规则链：比例范围、比例自洽、字段缺失、解析失败，收集全部问题而非首条即返 |
+| `SpringAiConversationMemoryTest` | 成对存储、窗口裁剪、TTL 过期、最大会话数、空 session 与退化配置 |
 | `TokenBucketRateLimiterTest` | 容量耗尽、按时间补充、多 key 独立 |
+| `ClientKeyResolverTest` | 仅可信代理的 `X-Forwarded-For` 生效；非 Web 场景退化为 `global` |
 | `LlmUsageMetricsTest` | token 累加、无 usage 兜底、错误计数 |
 | `SalaryToolTest` | 命中/未命中、城市等级、万元换算精度 |
 | `KnowledgeBaseServiceTest` | 分块入库与来源元数据、目录缺失不崩溃 |
-| `AnalyzeControllerTest` | 参数绑定、sessionId 生成与复用、400/429/502/409 映射、用量接口、评估接口 |
+| `IllustrativeDataGuardTest` | 示意数值黑名单命中即脱敏 |
+| `StanceGuardTest` | 「被替代 / 裁员 / 淘汰」式表述检测 |
+| `TransitionQualityJudgeTest` | 转岗质量评分解析与解析失败降级 |
 | `AnalysisEvaluatorTest` | 评估链路解析（假评委模型）、不同分数、未开启时拒绝 |
 | `RagAdvisorFactoryTest` | 能力分级：默认原生检索 / 开启且有模型时重排 / 有开关无模型时降级 |
 | `RerankCapabilityIntegrationTest` | 真实上下文中 spring-ai-alibaba 的 rerank 自动配置确实生效 |
+| `CredibilityContextVectorStoreTest` | 片段标注来源与可信度、决策查询过滤 `illustrative` |
+| `QueryIntentTest` | 决策类关键词识别 |
+| `AnalysisTraceStoreTest` | 快照落库、按 requestId 回查、环形淘汰 |
+| `AccessControlFilterTest` | 运维接口管理员 token、会话接口 HMAC 凭证、未配置 token 时仅本机可访问 |
+| `SessionTokenServiceTest` | 会话凭证签发、校验、篡改拒绝 |
 | `AnalysisEvaluationLiveTest` | 评估基线（需 key + `RUN_LIVE_EVAL=true`，默认跳过） |
 | `FollowUpBehaviorLiveTest` | 行为验证：真实模型下的首轮结构化输出与追问回复（需 key，约 45 秒） |
-| `FileLongTermMemoryTest` | 长期记忆：写入、召回、更新取代、遗忘、跨实例持久化、会话隔离、中文切词 |
-| `MemoryBenchmarkRunnerTest` | 长期记忆评测链路：六维用例执行、失败识别、边界排除、证据导出、无模型降级 |
-| `InputValidatorTest` | 清洗、注入特征、**包装只含数据不含元说明**、提示词与分隔符的一致性契约 |
 
 ## 踩坑记录
 
@@ -688,12 +708,12 @@ Maven 的 `<optional>true</optional>` 仅阻止向下游项目传递，在当前
 
 **现象**：`RetrievalRerankAdvisor` 按 4 个参数（VectorStore, RerankModel, SearchRequest, Double）new 不出来；`ObjectProvider.of(...)` 编译不过。
 
-**原因**：Spring AI 2.0.0-M1 是里程碑版，与 1.x 的 API 有差异，且网上多数示例是 1.x 的。前者其实**必须**传 `PromptTemplate` 作为第 4 个参数。
+**原因**：Spring AI 2.x 与 1.x 的 API 有差异，且网上多数示例是 1.x 的。在当前使用的 2.x 中**必须**传 `PromptTemplate` 作为第 4 个参数。
 
-**处理**：写之前先核对真实签名，别猜：
+**处理**：写之前先核对真实签名，别猜（版本号按 `pom.xml` 里的实际版本替换）：
 
 ```bash
-javap -cp ~/.m2/repository/com/alibaba/cloud/ai/spring-ai-alibaba-dashscope/2.0.0-M1.1/*.jar \
+javap -cp ~/.m2/repository/com/alibaba/cloud/ai/spring-ai-alibaba-dashscope/2.1.0.1/*.jar \
   com.alibaba.cloud.ai.advisor.RetrievalRerankAdvisor
 ```
 

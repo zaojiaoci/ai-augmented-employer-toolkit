@@ -141,7 +141,7 @@ Stage 之间不互相调用，只读写 `AnalysisContext`；模型调用固定�
 | `InputValidator` | 输入治理 | 长度/空白校验、提示注入特征检测、用分隔符包裹不可信输入 |
 | `RateLimiter` | 限流接口 | 管线只依赖接口，便于从单机令牌桶替换为 Redis/网关限流 |
 | `TokenBucketRateLimiter` | 令牌桶限流 | 按客户端 IP + 模式分桶；带 key 数量上限，防内存膨胀 |
-| `ClientKeyResolver` | 客户端标识 | 优先 `X-Forwarded-For`，否则 `remoteAddr`；非 Web 场景退化为 `global` |
+| `ClientKeyResolver` | 客户端标识 | 仅当 `remoteAddr` 是本机/内网代理时才信任 `X-Forwarded-For`，否则用 `remoteAddr`；非 Web 场景退化为 `global` |
 | `RateLimitExceededException` | 限流异常 | 继承 `AnalysisException`，错误码 `RATE_LIMITED`，控制器统一映射为 429 |
 | `JacksonConfig` | 共享 ObjectMapper | 解析器与 trace 使用同一套序列化规则；缺失 Boot 自动配置时兜底 |
 | `ResultSplitter` | 流式分流器 | 用滑动窗口识别分隔标记，把正文与 JSON 分开，避免标记被截断 |
@@ -187,7 +187,7 @@ Stage 之间不互相调用，只读写 `AnalysisContext`；模型调用固定�
 | 阶段 | 阶段名 | 职责 |
 |---|---|---|
 | `InputValidationStage` | `validate-input` | 调用 `InputValidator` 清洗输入。 |
-| `RateLimitStage` | `rate-limit` | 按同步/流式分桶取令牌，失败抛 429 异常。 |
+| `RateLimitStage` | `rate-limit` | 按客户端 IP + 模式分桶取令牌；先检查全局日 token 预算，失败抛 429。 |
 | `SessionHistoryStage` | `load-history` | 载入历史并判定是否首轮。 |
 | `PromptAssemblyStage` | `assemble-prompt` | 装配 system/user message，保存未修复的原始 user message。 |
 | `UsageMetricsStage` | `record-usage` | 把本次 token 写入 trace attempt，同时累计全局指标。 |
@@ -262,6 +262,12 @@ knowledge/*.md
 | `app.rag.rerank-enabled` | `APP_RAG_RERANK_ENABLED` | false | 是否启用 rerank |
 | `app.memory.max-messages` | `APP_MEMORY_MAX_MESSAGES` | 16 | 会话窗口 |
 | `app.memory.ttl-minutes` | `APP_MEMORY_TTL_MINUTES` | 60 | 会话 TTL |
+| `app.memory.max-sessions` | `APP_MEMORY_MAX_SESSIONS` | 5000 | 最大会话数 |
+| `app.memory.cleanup-interval-ms` | `APP_MEMORY_CLEANUP_INTERVAL_MS` | 600000 | 过期会话清理间隔 |
+| `app.rate-limit.capacity` | `APP_RATE_LIMIT_CAPACITY` | 20 | 单客户端令牌桶容量 |
+| `app.rate-limit.refill-per-minute` | `APP_RATE_LIMIT_REFILL_PER_MINUTE` | 10 | 单客户端每分钟补充令牌 |
+| `app.rate-limit.max-tracked-keys` | `APP_RATE_LIMIT_MAX_TRACKED_KEYS` | 10000 | 限流 key 上限 |
+| `app.rate-limit.daily-token-budget` | `APP_RATE_LIMIT_DAILY_TOKEN_BUDGET` | 2000000 | 全局日 token 预算 |
 | `app.analysis.max-retries` | `APP_ANALYSIS_MAX_RETRIES` | 2 | 传输层重试 |
 | `app.analysis.max-repairs` | `APP_ANALYSIS_MAX_REPAIRS` | 1 | 校验失败后的修复次数 |
 | `app.evaluation.enabled` | `APP_EVALUATION_ENABLED` | false | LLM-as-judge 开关 |
@@ -295,7 +301,8 @@ knowledge/*.md
 | `SessionTokenServiceTest` | 凭证签发/校验/防伪造 |
 | `AnalyzeControllerTest` | HTTP 契约、异常映射、SSE、status 字段 |
 | `KnowledgeBaseServiceTest` | front-matter 解析、可信度分级、示意数据护栏 |
-| `InputValidatorTest` / `TokenBucketRateLimiterTest` | 输入治理与限流 |
+| `InputValidatorTest` / `TokenBucketRateLimiterTest` / `ClientKeyResolverTest` | 输入治理、限流与客户端标识（仅可信代理的 `X-Forwarded-For` 生效） |
+| `CredibilityContextVectorStoreTest` / `QueryIntentTest` | 来源与可信度标注、决策类查询过滤 `illustrative` |
 | `ResultSplitterTest` | 流式标记拆分与窗口边界 |
 | `IllustrativeDataGuardTest` / `StanceGuardTest` | 两道输出护栏 |
 | `LlmUsageMetricsTest` | 指标累计 |

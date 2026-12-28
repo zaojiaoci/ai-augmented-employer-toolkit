@@ -59,8 +59,8 @@ if (rerankModel == null) {
 这一原则让项目在「裸 Spring AI」「加 DashScope rerank」「加评估」三种形态下都能跑，
 也给 fork 者最低的上手门槛。
 
-顺带一提，`RetrievalRerankAdvisor` 在 Spring AI 2.0.0-M1 里**必须**传 `PromptTemplate` 作为第 4 个参数，
-而网上多数示例是 1.x 的（见 README 踩坑 A4）。这是里程碑版本的真实 API 差异，不是文档笔误。
+顺带一提，`RetrievalRerankAdvisor` 在 Spring AI 2.x（当前 2.1.1）里**必须**传 `PromptTemplate` 作为第 4 个参数，
+而网上多数示例是 1.x 的（见 README 踩坑 A4）。这是跨大版本的真实 API 差异，不是文档笔误。
 
 ### 反模式（别人常踩的坑）
 
